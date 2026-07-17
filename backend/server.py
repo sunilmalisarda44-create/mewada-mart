@@ -379,11 +379,14 @@ async def list_categories():
 
 @api.get("/products")
 async def list_products(category_id: Optional[str] = None, q: Optional[str] = None, seller_id: Optional[str] = None):
-    filt = {"is_active": True}
+    filt: dict = {"is_active": True, "approval_status": {"$ne": "rejected"}}
+    if seller_id:
+        # Sellers see all their products (any status). Public listing when no seller_id filters to approved.
+        filt["seller_id"] = seller_id
+    else:
+        filt["approval_status"] = "approved"
     if category_id:
         filt["category_id"] = category_id
-    if seller_id:
-        filt["seller_id"] = seller_id
     if q:
         filt["title"] = {"$regex": q, "$options": "i"}
     items = await db.products.find(filt, {"_id": 0}).sort("created_at", -1).to_list(200)
@@ -413,11 +416,44 @@ async def create_product(body: ProductIn, seller=Depends(require_roles("seller")
         "image_url": body.image_url,
         "stock": body.stock,
         "is_active": True,
+        "approval_status": "pending",
         "created_at": now_iso(),
     }
     await db.products.insert_one(doc)
     doc.pop("_id", None)
     return doc
+
+@api.put("/seller/products/{pid}")
+async def update_seller_product(pid: str, body: ProductIn, seller=Depends(require_roles("seller"))):
+    existing = await db.products.find_one({"id": pid, "seller_id": seller["id"]})
+    if not existing:
+        raise HTTPException(status_code=404, detail="Not found")
+    update = {
+        "title": body.title,
+        "description": body.description,
+        "price": body.price,
+        "category_id": body.category_id,
+        "image_url": body.image_url,
+        "stock": body.stock,
+        "updated_at": now_iso(),
+    }
+    # If material fields (title/price/description/image/category) changed and it was already approved, send back to pending.
+    material_changed = any(existing.get(k) != update[k] for k in ("title", "description", "price", "category_id", "image_url"))
+    if material_changed and existing.get("approval_status") == "approved":
+        update["approval_status"] = "pending"
+    await db.products.update_one({"id": pid}, {"$set": update})
+    doc = await db.products.find_one({"id": pid}, {"_id": 0})
+    return doc
+
+class StockPatchIn(BaseModel):
+    stock: int = Field(ge=0)
+
+@api.patch("/seller/products/{pid}/stock")
+async def patch_seller_stock(pid: str, body: StockPatchIn, seller=Depends(require_roles("seller"))):
+    r = await db.products.update_one({"id": pid, "seller_id": seller["id"]}, {"$set": {"stock": body.stock, "updated_at": now_iso()}})
+    if r.matched_count == 0:
+        raise HTTPException(status_code=404, detail="Not found")
+    return {"ok": True, "stock": body.stock}
 
 @api.delete("/seller/products/{pid}")
 async def delete_product(pid: str, seller=Depends(require_roles("seller"))):
@@ -1186,6 +1222,188 @@ async def decide_kyc(sid: str, body: KYCDecisionIn, _=Depends(require_roles("adm
 async def admin_orders(_=Depends(require_roles("admin"))):
     return await db.orders.find({}, {"_id": 0}).sort("created_at", -1).to_list(500)
 
+# ---------- Seller earnings ----------
+@api.get("/seller/earnings")
+async def seller_earnings(seller=Depends(require_roles("seller"))):
+    orders = await db.orders.find({"seller_ids": seller["id"]}, {"_id": 0}).sort("created_at", -1).to_list(1000)
+    total_revenue = 0.0
+    this_month = 0.0
+    delivered_revenue = 0.0
+    now = datetime.now(timezone.utc)
+    month_key = now.strftime("%Y-%m")
+    # last-30-days revenue bucketed by day
+    days: dict = {}
+    for i in range(30):
+        k = (now - timedelta(days=29 - i)).strftime("%Y-%m-%d")
+        days[k] = 0.0
+    orders_count = 0
+    for o in orders:
+        seller_line = 0.0
+        for it in o.get("items", []):
+            if it.get("seller_id") == seller["id"]:
+                seller_line += float(it["price"]) * int(it["qty"])
+        if seller_line <= 0:
+            continue
+        total_revenue += seller_line
+        orders_count += 1
+        try:
+            created = datetime.fromisoformat(o["created_at"])
+        except Exception:
+            continue
+        if created.strftime("%Y-%m") == month_key:
+            this_month += seller_line
+        if o.get("status") == "delivered":
+            delivered_revenue += seller_line
+        dk = created.strftime("%Y-%m-%d")
+        if dk in days:
+            days[dk] += seller_line
+    avg_order_value = round(total_revenue / orders_count, 2) if orders_count else 0.0
+    return {
+        "total_revenue": round(total_revenue, 2),
+        "this_month": round(this_month, 2),
+        "delivered_revenue": round(delivered_revenue, 2),
+        "pending_payout": round(total_revenue - delivered_revenue, 2),
+        "orders_count": orders_count,
+        "avg_order_value": avg_order_value,
+        "revenue_by_day": [{"date": d, "revenue": round(v, 2)} for d, v in days.items()],
+    }
+
+# ---------- Admin: Product approval ----------
+class ProductApprovalIn(BaseModel):
+    approve: bool
+    note: Optional[str] = None
+
+@api.get("/admin/products")
+async def admin_list_products(_admin=Depends(require_roles("admin")), status_filter: Optional[str] = None):
+    filt: dict = {}
+    if status_filter in ("pending", "approved", "rejected"):
+        filt["approval_status"] = status_filter
+    items = await db.products.find(filt, {"_id": 0}).sort("created_at", -1).to_list(500)
+    return items
+
+@api.post("/admin/products/{pid}/approval")
+async def admin_product_approval(pid: str, body: ProductApprovalIn, _admin=Depends(require_roles("admin"))):
+    p = await db.products.find_one({"id": pid})
+    if not p:
+        raise HTTPException(status_code=404, detail="Product not found")
+    new_status = "approved" if body.approve else "rejected"
+    upd = {"approval_status": new_status, "approval_note": body.note or "", "approval_updated_at": now_iso()}
+    await db.products.update_one({"id": pid}, {"$set": upd})
+    # notify seller
+    try:
+        title = "Product approved" if body.approve else "Product rejected"
+        msg = f"{p.get('title')}: {body.note or ('Now live on the marketplace.' if body.approve else 'Please review and resubmit.')}"
+        await push_notification(p.get("seller_id"), title, msg, "system", pid)
+    except Exception:
+        pass
+    return {"ok": True, "approval_status": new_status}
+
+# ---------- Admin: Users ----------
+@api.get("/admin/users")
+async def admin_list_users(_admin=Depends(require_roles("admin")), role: Optional[str] = None, q: Optional[str] = None):
+    filt: dict = {}
+    if role in ("customer", "seller", "admin"):
+        filt["role"] = role
+    if q:
+        filt["$or"] = [
+            {"email": {"$regex": q, "$options": "i"}},
+            {"name": {"$regex": q, "$options": "i"}},
+            {"store_name": {"$regex": q, "$options": "i"}},
+        ]
+    users = await db.users.find(filt, {"password_hash": 0, "_id": 0, "email_verify_token": 0, "password_reset_token": 0}).sort("created_at", -1).to_list(500)
+    return users
+
+@api.post("/admin/users/{uid}/toggle-active")
+async def admin_toggle_user_active(uid: str, _admin=Depends(require_roles("admin"))):
+    u = await db.users.find_one({"id": uid})
+    if not u:
+        raise HTTPException(status_code=404, detail="User not found")
+    new_active = not bool(u.get("is_active", True))
+    await db.users.update_one({"id": uid}, {"$set": {"is_active": new_active}})
+    return {"ok": True, "is_active": new_active}
+
+# ---------- Admin: Categories ----------
+class CategoryIn(BaseModel):
+    name: str = Field(min_length=1, max_length=80)
+    icon: Optional[str] = ""
+    image_url: Optional[str] = ""
+
+@api.post("/admin/categories")
+async def admin_create_category(body: CategoryIn, _admin=Depends(require_roles("admin"))):
+    cid = str(uuid.uuid4())
+    doc = {"id": cid, "name": body.name, "icon": body.icon or "", "image_url": body.image_url or "", "created_at": now_iso()}
+    await db.categories.insert_one(doc)
+    doc.pop("_id", None)
+    return doc
+
+@api.put("/admin/categories/{cid}")
+async def admin_update_category(cid: str, body: CategoryIn, _admin=Depends(require_roles("admin"))):
+    r = await db.categories.update_one({"id": cid}, {"$set": {"name": body.name, "icon": body.icon or "", "image_url": body.image_url or "", "updated_at": now_iso()}})
+    if r.matched_count == 0:
+        raise HTTPException(status_code=404, detail="Category not found")
+    doc = await db.categories.find_one({"id": cid}, {"_id": 0})
+    return doc
+
+@api.delete("/admin/categories/{cid}")
+async def admin_delete_category(cid: str, _admin=Depends(require_roles("admin"))):
+    # Guard: refuse delete if products still reference this category
+    ref_count = await db.products.count_documents({"category_id": cid})
+    if ref_count > 0:
+        raise HTTPException(status_code=400, detail=f"Cannot delete: {ref_count} product(s) use this category")
+    r = await db.categories.delete_one({"id": cid})
+    if r.deleted_count == 0:
+        raise HTTPException(status_code=404, detail="Category not found")
+    return {"ok": True}
+
+# ---------- Admin: Reports ----------
+@api.get("/admin/reports")
+async def admin_reports(_admin=Depends(require_roles("admin"))):
+    orders = await db.orders.find({}, {"_id": 0}).sort("created_at", -1).to_list(2000)
+    total_revenue = sum(float(o.get("total", 0)) for o in orders)
+    status_breakdown: dict = {"placed": 0, "shipped": 0, "delivered": 0, "cancelled": 0}
+    now = datetime.now(timezone.utc)
+    days: dict = {(now - timedelta(days=29 - i)).strftime("%Y-%m-%d"): 0.0 for i in range(30)}
+    seller_totals: dict = {}
+    product_totals: dict = {}
+    for o in orders:
+        st = o.get("status") or "placed"
+        if st in status_breakdown:
+            status_breakdown[st] += 1
+        try:
+            dk = datetime.fromisoformat(o["created_at"]).strftime("%Y-%m-%d")
+            if dk in days:
+                days[dk] += float(o.get("total", 0))
+        except Exception:
+            pass
+        for it in o.get("items", []):
+            sid = it.get("seller_id")
+            if sid:
+                seller_totals.setdefault(sid, {"seller_name": it.get("seller_name") or "Seller", "revenue": 0.0, "units": 0})
+                seller_totals[sid]["revenue"] += float(it.get("price", 0)) * int(it.get("qty", 0))
+                seller_totals[sid]["units"] += int(it.get("qty", 0))
+            pid = it.get("product_id")
+            if pid:
+                product_totals.setdefault(pid, {"product_title": it.get("title") or "Product", "revenue": 0.0, "units": 0})
+                product_totals[pid]["revenue"] += float(it.get("price", 0)) * int(it.get("qty", 0))
+                product_totals[pid]["units"] += int(it.get("qty", 0))
+    top_sellers = sorted(
+        [{"seller_id": k, **v, "revenue": round(v["revenue"], 2)} for k, v in seller_totals.items()],
+        key=lambda x: x["revenue"], reverse=True,
+    )[:5]
+    top_products = sorted(
+        [{"product_id": k, **v, "revenue": round(v["revenue"], 2)} for k, v in product_totals.items()],
+        key=lambda x: x["units"], reverse=True,
+    )[:5]
+    return {
+        "total_revenue": round(total_revenue, 2),
+        "orders_count": len(orders),
+        "avg_order_value": round(total_revenue / len(orders), 2) if orders else 0.0,
+        "status_breakdown": status_breakdown,
+        "revenue_by_day": [{"date": d, "revenue": round(v, 2)} for d, v in days.items()],
+        "top_sellers": top_sellers,
+        "top_products": top_products,
+    }
+
 # ---------- Email verification ----------
 class VerifyEmailIn(BaseModel):
     token: str
@@ -1471,9 +1689,12 @@ async def seed():
                 "image_url": sp["image_url"],
                 "stock": 25,
                 "is_active": True,
+                "approval_status": "approved",
                 "created_at": now_iso(),
             }
             await db.products.insert_one(doc)
+        # Backfill: mark pre-existing products without approval_status as approved
+        await db.products.update_many({"approval_status": {"$exists": False}}, {"$set": {"approval_status": "approved"}})
         logger.info("Seed products ensured")
 
 @app.on_event("shutdown")

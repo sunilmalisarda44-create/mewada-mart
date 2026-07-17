@@ -1,5 +1,26 @@
 # Mewada Mart — PRD
 
+### 2026-01-17 — Session 4 (Seller & Admin Panel foundation)
+- **Backend additions**
+  - Products gained `approval_status: pending|approved|rejected` field. Seller-created products default to `pending`; seeded products auto-marked `approved`; backfill for pre-existing.
+  - Customer product feed now filters `approval_status == "approved"` (only when no seller_id filter is used, so sellers still see all their own listings).
+  - `PUT /api/seller/products/{pid}` — full product edit; material changes to an approved product bounce it back to `pending`.
+  - `PATCH /api/seller/products/{pid}/stock` — quick stock adjust for the Inventory screen.
+  - `GET /api/seller/earnings` — total/this-month/delivered/pending payouts, orders count, avg order value, 30-day revenue-by-day array.
+  - `GET /api/admin/products?status_filter=...` — admin list with tab filters.
+  - `POST /api/admin/products/{pid}/approval` — approve/reject with optional note; auto-notifies the seller.
+  - `GET /api/admin/users?role=&q=` — user listing with role filter + fuzzy search.
+  - `POST /api/admin/users/{uid}/toggle-active` — enable/disable (admins protected on frontend).
+  - Category CRUD: `POST/PUT/DELETE /api/admin/categories(/{cid})` — delete refuses when products reference the category.
+  - `GET /api/admin/reports` — total revenue, orders count, avg order value, status breakdown, 30-day revenue-by-day, top 5 sellers by revenue, top 5 products by units.
+- **Frontend additions**
+  - **Seller**: `earnings.tsx` (5 KPIs + bar chart), `inventory.tsx` (stepper + PATCH save, low-stock banner), `profile.tsx` rewritten as dedicated seller profile with KYC verification card + masked Aadhaar + PAN. Seller `_layout` now has 5 tabs: Dashboard | Products | Orders | Earnings | Profile. Products screen gained an "Inventory" button.
+  - **Admin**: `products.tsx` (approval queue with Pending/Approved/Rejected tabs, note field, approve/reject actions), `users.tsx` (role tabs + search + toggle active), `categories.tsx` (create/edit/delete inline form), `reports.tsx` (KPIs + 30-day bar chart + status breakdown + top sellers + top products), `profile.tsx` rewritten with account rows + logout. Admin dashboard now has a "Manage Platform" section with quick-nav tiles to the 4 new admin screens. `_layout` keeps 5 primary tabs (Overview/KYC/Orders/Returns/Profile) and hides the 4 new screens as `href: null`.
+- **Verification**
+  - Backend: seller creates product → status `pending`, customer feed excludes it → admin approves → customer feed includes it. `PATCH .../stock` returns updated stock. Admin users list shows 25 users, toggle-active flips `is_active` (verified via revert). Category create + delete round-trip works. Reports return non-empty top_sellers + top_products from real order data.
+  - Frontend: Seller Earnings page renders KPIs (₹17495 total, ₹6998 delivered, ₹10497 pending, 4 orders, ₹4373.75 AOV) with the 30-day chart. Admin dashboard shows the 4 tiles; Product Approval page loads with the 3 tabs; Reports page shows all sections (KPIs, chart, status breakdown, top sellers, top products) — screenshots captured.
+  - No customer-side regression: 6 approved products, cart persists, notifications & addresses intact.
+
 ## Original Problem Statement (this session)
 > Build the complete backend and connect every existing screen with a real database.
 > Implement real authentication (signup, login, mobile OTP, email verification, forgot password, secure session management).

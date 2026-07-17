@@ -1,13 +1,14 @@
 import React, { useCallback, useState } from 'react';
-import { View, Text, StyleSheet, ScrollView, ActivityIndicator } from 'react-native';
+import { View, Text, StyleSheet, ScrollView, ActivityIndicator, Pressable } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { useFocusEffect } from 'expo-router';
+import { useFocusEffect, useRouter } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import { useAuth, apiFetch } from '@/src/auth/AuthContext';
 import { COLORS, SPACING, RADIUS } from '@/src/theme';
 
 export default function AdminDashboard() {
   const { token } = useAuth();
+  const router = useRouter();
   const [d, setD] = useState<any>(null);
   const [loading, setLoading] = useState(true);
 
@@ -28,11 +29,19 @@ export default function AdminDashboard() {
     { label: 'Pending KYC', value: d?.pending_kyc ?? 0, icon: 'shield-checkmark', color: COLORS.error },
   ];
 
+  const tiles = [
+    { label: 'Product Approval', icon: 'checkmark-done-circle', route: '/(admin)/products', testID: 'nav-products' },
+    { label: 'User Management', icon: 'people-circle',           route: '/(admin)/users',    testID: 'nav-users' },
+    { label: 'Categories',       icon: 'grid',                   route: '/(admin)/categories', testID: 'nav-categories' },
+    { label: 'Reports',          icon: 'analytics',              route: '/(admin)/reports',  testID: 'nav-reports' },
+  ];
+
   return (
-    <SafeAreaView style={styles.safe} edges={['top']}>
+    <SafeAreaView style={styles.safe} edges={['top']} testID="admin-dashboard-screen">
       <ScrollView contentContainerStyle={{ padding: SPACING.lg, paddingBottom: SPACING.xxl }}>
         <Text style={styles.title}>Admin Overview</Text>
         <Text style={styles.subtitle}>Mewada Mart platform metrics</Text>
+
         <View style={styles.grid}>
           {metrics.map(m => (
             <View key={m.label} style={styles.card}>
@@ -40,6 +49,22 @@ export default function AdminDashboard() {
               <Text style={styles.value}>{m.value}</Text>
               <Text style={styles.label}>{m.label}</Text>
             </View>
+          ))}
+        </View>
+
+        <Text style={styles.section}>Manage Platform</Text>
+        <View style={styles.tiles}>
+          {tiles.map(t => (
+            <Pressable
+              key={t.label}
+              testID={t.testID}
+              onPress={() => router.push(t.route as any)}
+              style={({ pressed }) => [styles.tile, pressed && { opacity: 0.85 }]}
+            >
+              <Ionicons name={t.icon as any} size={22} color={COLORS.brand} />
+              <Text style={styles.tileLabel}>{t.label}</Text>
+              <Ionicons name="chevron-forward" size={18} color={COLORS.muted} />
+            </Pressable>
           ))}
         </View>
       </ScrollView>
@@ -56,4 +81,8 @@ const styles = StyleSheet.create({
   iconBox: { width: 36, height: 36, borderRadius: RADIUS.pill, alignItems: 'center', justifyContent: 'center' },
   value: { fontSize: 22, fontWeight: '800', color: COLORS.onSurface, marginTop: SPACING.md },
   label: { color: COLORS.muted, fontSize: 12, marginTop: SPACING.xs },
+  section: { fontSize: 13, fontWeight: '700', color: COLORS.onSurfaceSecondary, marginTop: SPACING.xl, marginBottom: SPACING.md, textTransform: 'uppercase' },
+  tiles: { gap: SPACING.sm },
+  tile: { flexDirection: 'row', alignItems: 'center', gap: SPACING.md, borderWidth: 1, borderColor: COLORS.border, borderRadius: RADIUS.md, padding: SPACING.md, backgroundColor: COLORS.surface },
+  tileLabel: { flex: 1, color: COLORS.onSurface, fontWeight: '600' },
 });
