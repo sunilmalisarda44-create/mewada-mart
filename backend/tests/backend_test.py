@@ -249,16 +249,74 @@ def test_order_status_seller(s, seller_token):
     assert r.json()["status"] == "shipped"
 
 
-# ---------- Returns ----------
-def test_returns_flow(s, customer_token):
+def test_admin_commission_and_payouts(s, admin_token, customer_token):
+    # Ensure commission can be set and payouts are created on delivered orders.
+    r = s.post(f"{API}/admin/commission", headers=H(admin_token), json={"rate": 15.0})
+    assert r.status_code == 200
+    assert r.json()["commission_rate"] == 15.0
+
+    r = s.get(f"{API}/admin/commission", headers=H(admin_token))
+    assert r.status_code == 200
+    assert r.json()["commission_rate"] == 15.0
+
+    prods = s.get(f"{API}/products").json()
+    assert prods, "No products available for payout test"
+    prod = prods[0]
     tok, _ = customer_token
+    a = s.post(f"{API}/cart/add", headers=H(tok), json={"product_id": prod["id"], "qty": 1})
+    assert a.status_code == 200, a.text
+    co = s.post(f"{API}/checkout", headers=H(tok), json={"address": "Test 456", "phone": "9999999999", "payment_method": "mock_card"})
+    assert co.status_code == 200, co.text
+    order = co.json()
+    oid = order["id"]
+
+    r = s.post(f"{API}/orders/{oid}/status", headers=H(admin_token), json={"status": "delivered"})
+    assert r.status_code == 200
+    assert r.json()["status"] == "delivered"
+
+    payouts = s.get(f"{API}/admin/payouts?status=pending", headers=H(admin_token))
+    assert payouts.status_code == 200
+    pending = payouts.json()
+    assert any(p["order_id"] == oid and p["commission_rate"] == 15.0 for p in pending)
+    payout_id = next((p["id"] for p in pending if p["order_id"] == oid), None)
+    assert payout_id is not None
+
+    pay = s.post(f"{API}/admin/payouts/{payout_id}/pay", headers=H(admin_token))
+    assert pay.status_code == 200
+    assert pay.json().get("status") == "paid"
+
+    paid_list = s.get(f"{API}/admin/payouts?status=paid", headers=H(admin_token))
+    assert paid_list.status_code == 200
+    assert any(p["id"] == payout_id and p["status"] == "paid" for p in paid_list.json())
+
+
+# ---------- Returns ----------
+def test_returns_flow(s, customer_token, seller_token):
+    tok, _ = customer_token
+    stok, _ = seller_token
+
+    # Create a fresh order to test the return flow independently.
+    prods = s.get(f"{API}/products").json()
+    assert prods, "No products available for return test"
+    prod = prods[0]
+    r = s.post(f"{API}/cart/add", headers=H(tok), json={"product_id": prod["id"], "qty": 1})
+    assert r.status_code == 200, r.text
+    co = s.post(f"{API}/checkout", headers=H(tok), json={"address": "Test 123", "phone": "9999999999", "payment_method": "mock_card"})
+    assert co.status_code == 200, co.text
+    order = co.json()
+    oid = order["id"]
+
+    r = s.post(f"{API}/orders/{oid}/status", headers=H(stok), json={"status": "delivered"})
+    assert r.status_code == 200
+    assert r.json()["status"] == "delivered"
+
     r = s.post(f"{API}/returns", headers=H(tok),
-               json={"order_id": pytest._order_id, "reason": "damaged"})
+               json={"order_id": oid, "reason": "damaged"})
     assert r.status_code == 200
     assert r.json()["status"] == "requested"
     r2 = s.get(f"{API}/returns", headers=H(tok))
     assert r2.status_code == 200
-    assert any(x["order_id"] == pytest._order_id for x in r2.json())
+    assert any(x["order_id"] == oid for x in r2.json())
 
 
 # ---------- Admin ----------

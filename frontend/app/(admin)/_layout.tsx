@@ -15,6 +15,8 @@ export default function AdminLayout() {
       <Tabs.Screen name="users" options={{ href: null }} />
       <Tabs.Screen name="categories" options={{ href: null }} />
       <Tabs.Screen name="reports" options={{ href: null }} />
+      <Tabs.Screen name="payouts" options={{ href: null }} />
+      <Tabs.Screen name="commission" options={{ href: null }} />
     </Tabs>
   );
 }

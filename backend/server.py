@@ -90,6 +90,19 @@ def is_iso_expired(iso_ts: Optional[str]) -> bool:
     except Exception:
         return True
 
+async def get_commission_rate() -> float:
+    rec = await db.settings.find_one({"key": "commission_rate"})
+    if rec and isinstance(rec.get("value"), (int, float)):
+        return float(rec["value"])
+    return 10.0
+
+async def set_commission_rate(rate: float):
+    await db.settings.update_one(
+        {"key": "commission_rate"},
+        {"$set": {"value": round(rate, 2), "updated_at": now_iso()}},
+        upsert=True,
+    )
+
 async def mock_send_email(to: str, subject: str, body: str, link: Optional[str] = None):
     """Mock email sender — logs to stdout so devs can grab the link.
     Swap this for Resend/SendGrid later without touching call sites."""
@@ -225,9 +238,21 @@ async def get_current_user(cred: HTTPAuthorizationCredentials = Depends(bearer))
 
 def require_roles(*roles):
     async def checker(user=Depends(get_current_user)):
-        if user["role"] not in roles:
-            raise HTTPException(status_code=403, detail="Insufficient privileges")
-        return user
+        # Direct role match (customer/seller/admin)
+        if user.get("role") in roles:
+            return user
+
+        # Backwards-compatible: allow "admin" requirement to accept any admin user
+        if "admin" in roles and user.get("role") == "admin":
+            return user
+
+        # Support admin sub-roles (e.g. finance_admin, support_admin)
+        # If a required role looks like an admin subrole and the user is an admin with that subrole, allow.
+        for r in roles:
+            if user.get("role") == "admin" and user.get("admin_role") == r:
+                return user
+
+        raise HTTPException(status_code=403, detail="Insufficient privileges")
     return checker
 
 def user_to_out(u: dict) -> UserOut:
@@ -914,6 +939,33 @@ async def update_order_status(oid: str, body: OrderStatusIn, user=Depends(requir
     update: dict = {"status": body.status, "timeline": tl}
     if body.status == "shipped" and not o.get("tracking_number"):
         update["tracking_number"] = _gen_tracking_number()
+
+    if body.status == "delivered":
+        commission_rate = await get_commission_rate()
+        update["commission_rate"] = commission_rate
+        seller_line_totals: dict = {}
+        for it in o.get("items", []):
+            sid = it.get("seller_id")
+            seller_line_totals[sid] = seller_line_totals.get(sid, 0.0) + float(it.get("price", 0)) * int(it.get("qty", 0))
+        for seller_id, seller_amount in seller_line_totals.items():
+            existing_payout = await db.payouts.find_one({"order_id": oid, "seller_id": seller_id})
+            if existing_payout:
+                continue
+            payout_amount = round(seller_amount * (1.0 - commission_rate / 100.0), 2)
+            commission_amount = round(seller_amount * (commission_rate / 100.0), 2)
+            await db.payouts.insert_one({
+                "id": str(uuid.uuid4()),
+                "order_id": oid,
+                "seller_id": seller_id,
+                "seller_name": next((it.get("seller_name") for it in o.get("items", []) if it.get("seller_id") == seller_id), "Seller"),
+                "amount": payout_amount,
+                "commission_amount": commission_amount,
+                "commission_rate": commission_rate,
+                "status": "pending",
+                "created_at": now_iso(),
+                "delivered_at": now_iso(),
+            })
+
     await db.orders.update_one({"id": oid}, {"$set": update})
     status_msg = {
         "placed": "Order confirmed",
@@ -1222,6 +1274,35 @@ async def decide_kyc(sid: str, body: KYCDecisionIn, _=Depends(require_roles("adm
 async def admin_orders(_=Depends(require_roles("admin"))):
     return await db.orders.find({}, {"_id": 0}).sort("created_at", -1).to_list(500)
 
+class CommissionIn(BaseModel):
+    rate: float = Field(ge=0, le=100)
+
+@api.get("/admin/commission")
+async def admin_get_commission(_=Depends(require_roles("admin"))):
+    return {"commission_rate": await get_commission_rate()}
+
+@api.post("/admin/commission")
+async def admin_set_commission(body: CommissionIn, _=Depends(require_roles("admin"))):
+    await set_commission_rate(body.rate)
+    return {"commission_rate": body.rate}
+
+@api.get("/admin/payouts")
+async def admin_payouts(status: Optional[str] = None, _=Depends(require_roles("admin"))):
+    filt: dict = {}
+    if status in ("pending", "paid"):
+        filt["status"] = status
+    return await db.payouts.find(filt, {"_id": 0}).sort("created_at", -1).to_list(500)
+
+@api.post("/admin/payouts/{pid}/pay")
+async def admin_mark_payout_paid(pid: str, _=Depends(require_roles("admin"))):
+    p = await db.payouts.find_one({"id": pid})
+    if not p:
+        raise HTTPException(status_code=404, detail="Payout not found")
+    if p.get("status") == "paid":
+        raise HTTPException(status_code=400, detail="Payout already paid")
+    await db.payouts.update_one({"id": pid}, {"$set": {"status": "paid", "paid_at": now_iso()}})
+    return {"ok": True, "status": "paid"}
+
 # ---------- Seller earnings ----------
 @api.get("/seller/earnings")
 async def seller_earnings(seller=Depends(require_roles("seller"))):
@@ -1258,11 +1339,15 @@ async def seller_earnings(seller=Depends(require_roles("seller"))):
         if dk in days:
             days[dk] += seller_line
     avg_order_value = round(total_revenue / orders_count, 2) if orders_count else 0.0
+    pending_payout = 0.0
+    pending_items = await db.payouts.find({"seller_id": seller["id"], "status": "pending"}, {"amount": 1, "_id": 0}).to_list(1000)
+    for p in pending_items:
+        pending_payout += float(p.get("amount", 0.0))
     return {
         "total_revenue": round(total_revenue, 2),
         "this_month": round(this_month, 2),
         "delivered_revenue": round(delivered_revenue, 2),
-        "pending_payout": round(total_revenue - delivered_revenue, 2),
+        "pending_payout": round(pending_payout, 2),
         "orders_count": orders_count,
         "avg_order_value": avg_order_value,
         "revenue_by_day": [{"date": d, "revenue": round(v, 2)} for d, v in days.items()],
@@ -1558,6 +1643,305 @@ async def mark_all_notifications_read(user=Depends(get_current_user)):
 @api.get("/")
 async def root():
     return {"app": "Mewada Mart", "status": "ok"}
+
+# ---------- Admin action audit middleware ----------
+@app.middleware("http")
+async def admin_action_logger(request, call_next):
+    try:
+        path = request.url.path
+        # Only log admin-area requests to keep audit size reasonable
+        if path.startswith("/api/admin") or path.startswith("/api/ai") or path.startswith("/api/fraud") or path.startswith("/api/settings") or path.startswith("/api/roles") or path.startswith("/api/notifications"):
+            auth = request.headers.get("authorization") or ""
+            admin_id = None
+            role = None
+            if auth.startswith("Bearer "):
+                payload = decode_token(auth[7:])
+                if payload:
+                    admin_id = payload.get("user_id")
+                    role = payload.get("role")
+            await db.audit_logs.insert_one({
+                "id": str(uuid.uuid4()),
+                "admin_id": admin_id,
+                "path": path,
+                "method": request.method,
+                "role": role,
+                "query": str(request.url.query)[:500],
+                "created_at": now_iso(),
+            })
+    except Exception:
+        pass
+    return await call_next(request)
+
+
+# ---------- Helper: record admin action (call from endpoints when needed) ----------
+async def log_admin_action(admin_id: Optional[str], action: str, details: Optional[dict] = None):
+    try:
+        await db.audit_logs.insert_one({
+            "id": str(uuid.uuid4()),
+            "admin_id": admin_id,
+            "action": action,
+            "details": details or {},
+            "created_at": now_iso(),
+        })
+    except Exception:
+        pass
+
+
+# ---------- Finance & Wallet Center ----------
+@api.get("/admin/finance/summary")
+async def admin_finance_summary(_=Depends(require_roles("finance_admin", "admin"))):
+    orders = await db.orders.find({}, {"_id": 0, "total": 1, "created_at": 1}).to_list(2000)
+    total_revenue = round(sum(float(o.get("total", 0)) for o in orders), 2)
+    payouts_pending = await db.payouts.count_documents({"status": "pending"})
+    refunds_pending = await db.returns.count_documents({"status": "requested"})
+    wallet_total = 0.0
+    coins = await db.coins.find({}, {"_id": 0, "balance": 1}).to_list(1000)
+    for c in coins:
+        wallet_total += float(c.get("balance", 0))
+    return {"total_revenue": total_revenue, "payouts_pending": payouts_pending, "refunds_pending": refunds_pending, "coins_total": round(wallet_total, 2)}
+
+
+@api.post("/admin/payouts/auto-settle")
+async def admin_payouts_auto_settle(_=Depends(require_roles("finance_admin", "admin"))):
+    # Auto-settle payouts older than configured days (default 3)
+    cfg = await db.settings.find_one({"key": "payout_auto_after_days"})
+    days = int(cfg["value"]) if cfg and isinstance(cfg.get("value"), int) else 3
+    cutoff = datetime.now(timezone.utc) - timedelta(days=days)
+    res = await db.payouts.update_many({"status": "pending", "delivered_at": {"$lt": cutoff.isoformat()}}, {"$set": {"status": "paid", "paid_at": now_iso()}})
+    return {"ok": True, "auto_settled": res.modified_count}
+
+
+# ---------- Commission Management (overrides & scheduling) ----------
+@api.get("/admin/commission/overrides")
+async def admin_commission_overrides(_=Depends(require_roles("admin", "finance_admin"))):
+    items = await db.commission_overrides.find({}, {"_id": 0}).sort("created_at", -1).to_list(500)
+    return items
+
+class CommissionOverrideIn(BaseModel):
+    type: str  # "category" or "seller"
+    target_id: str
+    rate: float = Field(ge=0, le=100)
+    effective_from: Optional[str] = None
+
+@api.post("/admin/commission/overrides")
+async def admin_create_commission_override(body: CommissionOverrideIn, admin=Depends(require_roles("admin", "finance_admin"))):
+    oid = str(uuid.uuid4())
+    doc = {"id": oid, "type": body.type, "target_id": body.target_id, "rate": round(body.rate, 2), "effective_from": body.effective_from or now_iso(), "created_at": now_iso(), "created_by": admin["id"]}
+    await db.commission_overrides.insert_one(doc)
+    await db.commission_history.insert_one({"id": str(uuid.uuid4()), "override_id": oid, "rate": doc["rate"], "applied_at": doc["effective_from"], "created_by": admin["id"]})
+    await log_admin_action(admin.get("id"), "create_commission_override", {"override_id": oid})
+    return doc
+
+@api.delete("/admin/commission/overrides/{oid}")
+async def admin_delete_commission_override(oid: str, admin=Depends(require_roles("admin", "finance_admin"))):
+    r = await db.commission_overrides.delete_one({"id": oid})
+    if r.deleted_count == 0:
+        raise HTTPException(status_code=404, detail="Override not found")
+    await log_admin_action(admin.get("id"), "delete_commission_override", {"override_id": oid})
+    return {"ok": True}
+
+class CommissionScheduleIn(BaseModel):
+    rate: float = Field(ge=0, le=100)
+    start_at: str
+
+@api.post("/admin/commission/schedule")
+async def admin_schedule_commission(body: CommissionScheduleIn, admin=Depends(require_roles("admin", "finance_admin"))):
+    doc = {"id": str(uuid.uuid4()), "rate": round(body.rate, 2), "start_at": body.start_at, "created_at": now_iso(), "created_by": admin["id"]}
+    await db.commission_schedule.insert_one(doc)
+    await log_admin_action(admin.get("id"), "schedule_commission", {"schedule_id": doc["id"]})
+    return doc
+
+
+# ---------- Fraud Detection Center ----------
+@api.get("/admin/fraud/summary")
+async def admin_fraud_summary(_=Depends(require_roles("admin", "support_admin"))):
+    # Suspicious orders: high-value (top 1%)
+    orders = await db.orders.find({}, {"_id": 0, "id": 1, "total": 1, "user_id": 1, "created_at": 1}).to_list(2000)
+    totals = sorted([float(o.get("total", 0)) for o in orders])
+    threshold = totals[int(len(totals) * 0.99)] if totals else 99999
+    suspicious_orders = [o for o in orders if float(o.get("total", 0)) >= threshold]
+    # Users with many returns
+    ret_agg = await db.returns.aggregate([
+        {"$group": {"_id": "$user_id", "count": {"$sum": 1}}},
+        {"$match": {"count": {"$gte": 3}}},
+        {"$limit": 100}
+    ]).to_list(100)
+    return {"suspicious_orders_count": len(suspicious_orders), "suspicious_orders": suspicious_orders[:50], "users_with_many_returns": ret_agg}
+
+@api.get("/admin/fraud/review-queue")
+async def admin_fraud_review_queue(_=Depends(require_roles("support_admin", "admin"))):
+    # Return orders flagged for manual review (placed into fraud_flags collection)
+    flags = await db.fraud_flags.find({}, {"_id": 0}).sort("created_at", -1).to_list(500)
+    return flags
+
+@api.post("/admin/fraud/flag")
+async def admin_fraud_flag(order_id: str, reason: str, admin=Depends(require_roles("support_admin", "admin"))):
+    fid = str(uuid.uuid4())
+    doc = {"id": fid, "order_id": order_id, "reason": reason, "flagged_by": admin["id"], "created_at": now_iso(), "status": "open"}
+    await db.fraud_flags.insert_one(doc)
+    await log_admin_action(admin.get("id"), "flag_fraud_order", {"order_id": order_id, "flag_id": fid})
+    return {"ok": True, "flag_id": fid}
+
+
+# ---------- AI Control Center ----------
+@api.get("/admin/ai/config")
+async def admin_ai_get_config(_=Depends(require_roles("admin", "operations_admin"))):
+    cfg = await db.settings.find_one({"key": "ai_config"})
+    return cfg.get("value") if cfg else {"recommendations_enabled": True, "sampling_rate": 1.0}
+
+@api.post("/admin/ai/config")
+async def admin_ai_set_config(body: dict, admin=Depends(require_roles("admin", "operations_admin"))):
+    await db.settings.update_one({"key": "ai_config"}, {"$set": {"value": body, "updated_at": now_iso()}}, upsert=True)
+    await log_admin_action(admin.get("id"), "update_ai_config", {"config": body})
+    return {"ok": True}
+
+@api.get("/admin/ai/logs")
+async def admin_ai_logs(_=Depends(require_roles("admin", "operations_admin"))):
+    logs = await db.ai_logs.find({}, {"_id": 0}).sort("created_at", -1).to_list(500)
+    return logs
+
+
+# ---------- Notification Center ----------
+class NotifyIn(BaseModel):
+    audience: str  # all, users, sellers, selected
+    user_ids: Optional[List[str]] = None
+    title: str
+    body: str
+    ntype: Optional[str] = "system"
+
+@api.post("/admin/notifications/send")
+async def admin_send_notification(body: NotifyIn, admin=Depends(require_roles("admin", "marketing_admin", "support_admin"))):
+    sent = 0
+    if body.audience == "all":
+        # send to all users
+        async for u in db.users.find({}, {"id": 1}):
+            await push_notification(u["id"], body.title, body.body, body.ntype)
+            sent += 1
+    elif body.audience == "sellers":
+        async for u in db.users.find({"role": "seller"}, {"id": 1}):
+            await push_notification(u["id"], body.title, body.body, body.ntype)
+            sent += 1
+    elif body.audience == "selected" and body.user_ids:
+        for uid in body.user_ids:
+            await push_notification(uid, body.title, body.body, body.ntype)
+            sent += 1
+    else:
+        raise HTTPException(status_code=400, detail="Invalid audience")
+    await log_admin_action(admin.get("id"), "send_notification", {"audience": body.audience, "sent": sent})
+    return {"ok": True, "sent": sent}
+
+@api.get("/admin/notifications/history")
+async def admin_notifications_history(_=Depends(require_roles("admin", "marketing_admin"))):
+    items = await db.notifications.find({}, {"_id": 0}).sort("created_at", -1).to_list(1000)
+    return items
+
+
+# ---------- Business Intelligence Dashboard ----------
+@api.get("/admin/bi")
+async def admin_bi(_=Depends(require_roles("admin", "operations_admin"))):
+    orders = await db.orders.find({}, {"_id": 0}).to_list(5000)
+    # Category-wise
+    cat_totals: dict = {}
+    for o in orders:
+        for it in o.get("items", []):
+            cid = it.get("category_id") or it.get("category_id")
+            cid = cid or "unknown"
+            cat_totals.setdefault(cid, {"revenue": 0.0, "units": 0})
+            cat_totals[cid]["revenue"] += float(it.get("price", 0)) * int(it.get("qty", 0))
+            cat_totals[cid]["units"] += int(it.get("qty", 0))
+    top_categories = sorted([{"category_id": k, **v} for k, v in cat_totals.items()], key=lambda x: x["revenue"], reverse=True)[:10]
+    # Return/refund analysis
+    returns = await db.returns.find({}, {"_id": 0}).to_list(2000)
+    total_returns = len(returns)
+    total_refund_amount = round(sum(float(r.get("refund_amount", 0)) for r in returns), 2)
+    return {"top_categories": top_categories, "total_returns": total_returns, "total_refund_amount": total_refund_amount}
+
+
+# ---------- Audit & Activity Logs ----------
+@api.get("/admin/audit/logs")
+async def admin_audit_logs(_=Depends(require_roles("admin"))):
+    logs = await db.audit_logs.find({}, {"_id": 0}).sort("created_at", -1).to_list(1000)
+    return logs
+
+@api.post("/admin/audit/export")
+async def admin_audit_export(_=Depends(require_roles("admin"))):
+    logs = await db.audit_logs.find({}, {"_id": 0}).to_list(5000)
+    import json, io
+    buf = io.BytesIO()
+    buf.write(json.dumps(logs, default=str).encode('utf-8'))
+    buf.seek(0)
+    return StreamingResponse(buf, media_type="application/json", headers={"Content-Disposition": 'attachment; filename="audit_logs.json"'})
+
+
+# ---------- Role-Based Admin Access ----------
+class RoleIn(BaseModel):
+    key: str
+    permissions: List[str]
+
+@api.post("/admin/roles")
+async def admin_create_role(body: RoleIn, _=Depends(require_roles("super_admin", "admin"))):
+    await db.admin_roles.update_one({"key": body.key}, {"$set": {"permissions": body.permissions, "updated_at": now_iso()}}, upsert=True)
+    return {"ok": True, "role": body.key}
+
+@api.get("/admin/roles")
+async def admin_list_roles(_=Depends(require_roles("admin"))):
+    roles = await db.admin_roles.find({}, {"_id": 0}).to_list(100)
+    return roles
+
+@api.post("/admin/users/{uid}/assign-role")
+async def admin_assign_role(uid: str, body: dict, admin=Depends(require_roles("super_admin", "admin"))):
+    # body: {"admin_role": "finance_admin"}
+    if not body.get("admin_role"):
+        raise HTTPException(status_code=400, detail="admin_role required")
+    r = await db.users.update_one({"id": uid, "role": "admin"}, {"$set": {"admin_role": body.get("admin_role")}})
+    if r.matched_count == 0:
+        raise HTTPException(status_code=404, detail="Admin user not found")
+    await log_admin_action(admin.get("id"), "assign_admin_role", {"target": uid, "role": body.get("admin_role")})
+    return {"ok": True}
+
+
+# ---------- System Configuration ----------
+@api.get("/admin/settings")
+async def admin_get_settings(_=Depends(require_roles("admin"))):
+    docs = await db.settings.find({}, {"_id": 0}).to_list(500)
+    return {d["key"]: d.get("value") for d in docs}
+
+@api.post("/admin/settings")
+async def admin_set_setting(body: dict, admin=Depends(require_roles("admin"))):
+    # body: {"key": "delivery_charge", "value": 50}
+    key = body.get("key")
+    if not key:
+        raise HTTPException(status_code=400, detail="key required")
+    await db.settings.update_one({"key": key}, {"$set": {"value": body.get("value"), "updated_at": now_iso()}}, upsert=True)
+    await log_admin_action(admin.get("id"), "set_setting", {"key": key, "value": body.get("value")})
+    return {"ok": True}
+
+
+# ---------- Backup & Recovery (simple JSON export/restore) ----------
+@api.get("/admin/backup/export")
+async def admin_backup_export(_=Depends(require_roles("admin"))):
+    import json, io
+    data = {}
+    for col in ("users", "products", "orders", "categories", "settings", "payouts", "returns"):
+        docs = await db[col].find({}, {"_id": 0}).to_list(10000)
+        data[col] = docs
+    buf = io.BytesIO()
+    buf.write(json.dumps(data, default=str).encode('utf-8'))
+    buf.seek(0)
+    return StreamingResponse(buf, media_type="application/json", headers={"Content-Disposition": 'attachment; filename="mewada_backup.json"'})
+
+@api.post("/admin/backup/restore")
+async def admin_backup_restore(body: dict, _=Depends(require_roles("super_admin"))):
+    # body: {"users": [...], "orders": [...]} — this will upsert by id keys
+    for col, docs in body.items():
+        if not isinstance(docs, list):
+            continue
+        for d in docs:
+            if not isinstance(d, dict) or not d.get("id"):
+                continue
+            await db[col].update_one({"id": d["id"]}, {"$set": d}, upsert=True)
+    return {"ok": True}
+
 
 app.include_router(api)
 

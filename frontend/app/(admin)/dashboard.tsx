@@ -31,9 +31,14 @@ export default function AdminDashboard() {
 
   const tiles = [
     { label: 'Product Approval', icon: 'checkmark-done-circle', route: '/(admin)/products', testID: 'nav-products' },
-    { label: 'User Management', icon: 'people-circle',           route: '/(admin)/users',    testID: 'nav-users' },
-    { label: 'Categories',       icon: 'grid',                   route: '/(admin)/categories', testID: 'nav-categories' },
-    { label: 'Reports',          icon: 'analytics',              route: '/(admin)/reports',  testID: 'nav-reports' },
+    { label: 'User Management', icon: 'people-circle', route: '/(admin)/users', testID: 'nav-users' },
+    { label: 'Payouts', icon: 'wallet', route: '/(admin)/payouts', testID: 'nav-payouts' },
+    { label: 'Commission', icon: 'cash', route: '/(admin)/commission', testID: 'nav-commission' },
+    { label: 'Categories', icon: 'grid', route: '/(admin)/categories', testID: 'nav-categories' },
+    { label: 'Reports', icon: 'stats-chart', route: '/(admin)/reports', testID: 'nav-reports' },
+    { label: 'Settings', icon: 'settings', route: '/(admin)/settings', testID: 'nav-settings' },
+    { label: 'Notifications', icon: 'notifications', route: '/(admin)/notifications-center', testID: 'nav-notifications' },
+    { label: 'AI Center', icon: 'rocket', route: '/(admin)/ai-center', testID: 'nav-ai' },
   ];
 
   return (
