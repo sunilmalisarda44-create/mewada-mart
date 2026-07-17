@@ -1,0 +1,52 @@
+{
+  "summary": "Backend-only regression suite for Mewada Mart new features (auth/lockout, email verify, forgot-reset, addresses, notifications + hooks) and existing endpoints. 24/24 new tests pass against http://localhost:8001. Legacy suite: 30/31 pass; the one failure is a stale legacy test asserting stale business behaviour (return on shipped order), not a new-code regression.",
+  "backend_issues": {
+    "critical": [],
+    "minor": [
+      {
+        "endpoint": "/api/returns (legacy test_returns_flow)",
+        "issue": "Legacy test in /app/backend/tests/backend_test.py expects returns to be createable after order status = 'shipped'. Current server correctly enforces 'delivered-only' returns per test_credentials.md (7-day window, only delivered orders). Legacy test needs updating (mark order delivered before creating return); not a code bug."
+      },
+      {
+        "endpoint": "/api/orders/{oid}/status",
+        "issue": "Body model OrderStatusIn allows only ['placed','shipped','delivered','cancelled'] via runtime check but Pydantic model doesn't constrain via Literal. Consider Literal typing for OpenAPI clarity. Minor code-quality only."
+      }
+    ]
+  },
+  "frontend_issues": {
+    "ui_bugs": [],
+    "integration_issues": [],
+    "design_issues": []
+  },
+  "test_report_links": [
+    "/app/tests/test_backend_features.py",
+    "/app/test_reports/pytest/features_results.xml",
+    "/app/test_reports/pytest/legacy_results.xml"
+  ],
+  "action_items": [
+    "OPTIONAL: Update legacy /app/backend/tests/backend_test.py::test_returns_flow to first transition order to 'delivered' before creating a return (aligns with current documented behaviour).",
+    "OPTIONAL: Tighten OrderStatusIn / ReturnIn with Pydantic Literal enums for OpenAPI clarity."
+  ],
+  "critical_code_review_comments": [
+    "server.py is 1481 lines — split into modules (auth.py, addresses.py, notifications.py, orders.py, returns.py, seed.py) for maintainability. File > 700-line threshold.",
+    "push_notification is fire-and-forget with try/except swallowing all errors — good for resilience, but log level 'warning' should include user_id + ntype for diagnostics.",
+    "razorpay_verify path duplicates order-building logic already in /api/checkout — extract a shared _build_order_from_cart helper (DRY).",
+    "Register endpoint issues an access_token even though email is not verified; consider whether some routes should gate on email_verified. Currently no routes enforce it (may be intentional for demo).",
+    "CORS is allow_origins=['*'] with allow_credentials=True — starlette will silently reject credentials with '*'. Fine for API-only public endpoints but if you ever move to httpOnly cookies this will break. Consider explicit allowlist.",
+    "Lockout resets failed_login_attempts to 0 on lock (line 320), which means once the lock expires, the next wrong attempt starts fresh from 1 — acceptable but worth documenting.",
+    "Coins collection uses `upsert=True` in razorpay_verify's award step but the fresh-register flow already inserts a coins doc; the upsert is a safety net but may race with concurrent inserts. Consider a single insert-or-inc atomic path."
+  ],
+  "updated_files": [
+    "/app/tests/test_backend_features.py (new file created)"
+  ],
+  "success_rate": {
+    "backend": "100% (24/24 new tests; 30/31 legacy — 1 stale legacy test)",
+    "frontend": "N/A (frontend testing intentionally skipped per review request)"
+  },
+  "test_credentials": "admin@mewadamart.com/Admin@123, seller@mewadamart.com/Seller@123, customer@mewadamart.com/Customer@123. Fresh accounts generated per test via uuid suffix.",
+  "seed_data_creation": "No manual seed data created. Backend startup seed handled all fixtures. Tests self-provision fresh customers with uuid-suffixed emails and clean up addresses/wishlists inline where necessary.",
+  "retest_needed": false,
+  "main_agent_can_self_test": true,
+  "context_for_next_testing_agent": "Run `python -m pytest /app/tests/test_backend_features.py -v` to re-validate the entire new-feature surface (auth, email verify, forgot/reset, lockout, addresses CRUD + is_default flip, notifications + order/return/refund hooks, browsing, cart, coins, wishlist, admin, OTP). Tests self-provision customers so re-runs are idempotent. All tests hit http://localhost:8001. Legacy suite lives at /app/backend/tests/backend_test.py — has one stale test (test_returns_flow) that expects returns on 'shipped' orders; either fix it (deliver order first) or delete. Do NOT relocate test file into /app/backend/ (hot-reload picks it up).",
+  "rca of the issue": "N/A — no product bugs found. The one legacy failure is a test-vs-spec mismatch: the legacy test creates a return immediately after status change to 'shipped', while the current backend correctly enforces 'delivered-only' returns (line 912 of server.py, aligned with test_credentials.md). Reproduction: run `pytest /app/backend/tests/backend_test.py::test_returns_flow` → 400 'Only delivered orders can be returned'. Mitigation: update the legacy test to first POST /api/orders/{oid}/status with status='delivered' before POST /api/returns."
+}

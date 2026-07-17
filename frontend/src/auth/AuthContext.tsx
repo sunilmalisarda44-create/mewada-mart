@@ -12,6 +12,8 @@ export interface AuthUser {
   role: Role;
   kyc_status?: string | null;
   store_name?: string | null;
+  email_verified?: boolean;
+  phone?: string | null;
 }
 
 interface AuthContextValue {

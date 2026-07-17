@@ -47,6 +47,12 @@ export default function Login() {
             <Text style={styles.btnText}>{busy ? 'Signing in…' : 'Sign In'}</Text>
           </Pressable>
 
+          <Link href="/(auth)/forgot-password" asChild>
+            <Pressable testID="go-forgot" style={styles.forgotBtn}>
+              <Text style={styles.forgotText}>Forgot password?</Text>
+            </Pressable>
+          </Link>
+
           <Link href="/(auth)/login-otp" asChild>
             <Pressable testID="go-otp" style={styles.otpBtn}>
               <Ionicons name="phone-portrait-outline" size={18} color={COLORS.brand} />
@@ -96,6 +102,8 @@ const styles = StyleSheet.create({
   btnText: { color: COLORS.surface, fontWeight: '700', fontSize: 16 },
   otpBtn: { flexDirection: 'row', gap: SPACING.sm, borderWidth: 1.5, borderColor: COLORS.brand, borderRadius: RADIUS.md, padding: SPACING.md, alignItems: 'center', justifyContent: 'center', marginTop: SPACING.md },
   otpBtnText: { color: COLORS.brand, fontWeight: '700', fontSize: 15 },
+  forgotBtn: { alignSelf: 'center', paddingVertical: SPACING.sm, paddingHorizontal: SPACING.md, marginTop: SPACING.sm },
+  forgotText: { color: COLORS.brand, fontWeight: '600', fontSize: 14 },
   divider: { flexDirection: 'row', alignItems: 'center', marginTop: SPACING.xl, marginBottom: SPACING.md, gap: SPACING.md },
   line: { flex: 1, height: 1, backgroundColor: COLORS.border },
   dividerText: { color: COLORS.muted, fontSize: 12 },

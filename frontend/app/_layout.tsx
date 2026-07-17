@@ -19,15 +19,20 @@ function NavGate() {
   useEffect(() => {
     if (loading) return;
     const seg0 = segments[0];
+    const seg1 = segments[1];
     const inAuth = seg0 === '(auth)';
     const inCustomer = seg0 === '(customer)';
     const inSeller = seg0 === '(seller)';
     const inAdmin = seg0 === '(admin)';
+    // Screens under (auth) that authenticated users are allowed to visit
+    const publicAuthScreens = new Set(['verify-email', 'reset-password', 'forgot-password']);
+    const inAllowedAuth = inAuth && publicAuthScreens.has(String(seg1 || ''));
 
     if (!user) {
       if (!inAuth) router.replace('/(auth)/welcome');
       return;
     }
+    if (inAllowedAuth) return;
     if (user.role === 'customer' && !inCustomer) router.replace('/(customer)/home');
     else if (user.role === 'seller' && !inSeller) router.replace('/(seller)/dashboard');
     else if (user.role === 'admin' && !inAdmin) router.replace('/(admin)/dashboard');

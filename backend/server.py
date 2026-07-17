@@ -8,6 +8,7 @@ import os
 import re
 import io
 import logging
+import secrets
 import uuid
 import bcrypt
 import jwt as pyjwt
@@ -68,6 +69,51 @@ def decode_token(token: str) -> Optional[dict]:
 AADHAAR_RE = re.compile(r'^\d{12}$')
 PAN_RE = re.compile(r'^[A-Z]{5}[0-9]{4}[A-Z]$')
 
+# ---------- Auth lockout & email tokens ----------
+MAX_LOGIN_ATTEMPTS = 5
+LOCK_MINUTES = 15
+EMAIL_TOKEN_TTL_HOURS = 24
+RESET_TOKEN_TTL_HOURS = 1
+FRONTEND_URL = os.environ.get('FRONTEND_URL', '')  # optional; used only for building mock links
+
+def gen_url_token() -> str:
+    return secrets.token_urlsafe(32)
+
+def iso_after(hours: int = 0, minutes: int = 0) -> str:
+    return (datetime.now(timezone.utc) + timedelta(hours=hours, minutes=minutes)).isoformat()
+
+def is_iso_expired(iso_ts: Optional[str]) -> bool:
+    if not iso_ts:
+        return True
+    try:
+        return datetime.now(timezone.utc) > datetime.fromisoformat(iso_ts)
+    except Exception:
+        return True
+
+async def mock_send_email(to: str, subject: str, body: str, link: Optional[str] = None):
+    """Mock email sender — logs to stdout so devs can grab the link.
+    Swap this for Resend/SendGrid later without touching call sites."""
+    logging.getLogger(__name__).info(f"[MOCK EMAIL] to={to} | subject={subject}")
+    if link:
+        logging.getLogger(__name__).info(f"[MOCK EMAIL] link={link}")
+    logging.getLogger(__name__).info(f"[MOCK EMAIL] body={body}")
+
+async def push_notification(user_id: str, title: str, body: str, ntype: str = "system", ref_id: Optional[str] = None):
+    """Insert a notification row for the user. Silent-safe on any error."""
+    try:
+        await db.notifications.insert_one({
+            "id": str(uuid.uuid4()),
+            "user_id": user_id,
+            "title": title,
+            "body": body,
+            "type": ntype,
+            "ref_id": ref_id,
+            "read": False,
+            "created_at": now_iso(),
+        })
+    except Exception as e:
+        logging.getLogger(__name__).warning(f"push_notification failed: {e}")
+
 # ---------- Models ----------
 class RegisterIn(BaseModel):
     email: EmailStr
@@ -109,6 +155,8 @@ class UserOut(BaseModel):
     role: str
     kyc_status: Optional[str] = None
     store_name: Optional[str] = None
+    email_verified: bool = False
+    phone: Optional[str] = None
 
 class TokenOut(BaseModel):
     access_token: str
@@ -186,6 +234,8 @@ def user_to_out(u: dict) -> UserOut:
     return UserOut(
         id=u["id"], email=u["email"], name=u["name"], role=u["role"],
         kyc_status=u.get("kyc_status"), store_name=u.get("store_name"),
+        email_verified=bool(u.get("email_verified", False)),
+        phone=u.get("phone"),
     )
 
 # ---------- Auth routes ----------
@@ -205,6 +255,7 @@ async def register(body: RegisterIn):
         kyc_status = "pending"
 
     uid = str(uuid.uuid4())
+    verify_token = gen_url_token()
     doc = {
         "id": uid,
         "email": body.email.lower(),
@@ -213,6 +264,11 @@ async def register(body: RegisterIn):
         "role": body.role,
         "created_at": now_iso(),
         "is_active": True,
+        "email_verified": False,
+        "email_verify_token": verify_token,
+        "email_verify_expires": iso_after(hours=EMAIL_TOKEN_TTL_HOURS),
+        "failed_login_attempts": 0,
+        "locked_until": None,
     }
     if body.role == "seller":
         doc.update({
@@ -222,17 +278,54 @@ async def register(body: RegisterIn):
             "kyc_status": kyc_status,
         })
     await db.users.insert_one(doc)
+    # Welcome coins for new customers (matches seeded users)
+    if body.role == "customer":
+        await db.coins.insert_one({
+            "user_id": uid,
+            "balance": 100,
+            "transactions": [{
+                "id": str(uuid.uuid4()),
+                "amount": 100,
+                "reason": "welcome_bonus",
+                "created_at": now_iso(),
+            }],
+        })
+    verify_link = f"{FRONTEND_URL}/verify-email?token={verify_token}" if FRONTEND_URL else f"/verify-email?token={verify_token}"
+    await mock_send_email(
+        to=body.email,
+        subject="Verify your Mewada Mart email",
+        body=f"Hi {body.name}, please verify your email to unlock all features.",
+        link=verify_link,
+    )
+    await push_notification(uid, "Welcome to Mewada Mart", "Verify your email to unlock all features.", "system")
     token = create_token(uid, body.role)
     user_public = {k: v for k, v in doc.items() if k != "password_hash"}
     return TokenOut(access_token=token, user=user_to_out(user_public))
 
 @api.post("/auth/login", response_model=TokenOut)
 async def login(body: LoginIn):
-    user = await db.users.find_one({"email": body.email.lower()})
-    if not user or not verify_password(body.password, user["password_hash"]):
+    email = body.email.lower()
+    user = await db.users.find_one({"email": email})
+    # Uniform 401 for missing user to avoid enumeration
+    if not user:
+        raise HTTPException(status_code=401, detail="Invalid credentials")
+    # Lockout check
+    if user.get("locked_until") and not is_iso_expired(user.get("locked_until")):
+        raise HTTPException(status_code=423, detail=f"Account locked. Try again after {LOCK_MINUTES} minutes.")
+    if not verify_password(body.password, user["password_hash"]):
+        attempts = int(user.get("failed_login_attempts", 0)) + 1
+        upd: dict = {"failed_login_attempts": attempts}
+        if attempts >= MAX_LOGIN_ATTEMPTS:
+            upd["locked_until"] = iso_after(minutes=LOCK_MINUTES)
+            upd["failed_login_attempts"] = 0
+        await db.users.update_one({"id": user["id"]}, {"$set": upd})
+        if upd.get("locked_until"):
+            raise HTTPException(status_code=423, detail=f"Too many failed attempts. Locked for {LOCK_MINUTES} minutes.")
         raise HTTPException(status_code=401, detail="Invalid credentials")
     if not user.get("is_active", True):
         raise HTTPException(status_code=403, detail="Account disabled")
+    # success — clear counters
+    await db.users.update_one({"id": user["id"]}, {"$set": {"failed_login_attempts": 0, "locked_until": None, "last_login_at": now_iso()}})
     token = create_token(user["id"], user["role"])
     return TokenOut(access_token=token, user=user_to_out(user))
 
@@ -655,6 +748,9 @@ async def razorpay_verify(body: RazorpayVerifyIn, user=Depends(require_roles("cu
     await db.orders.insert_one(order)
     await db.payment_intents.update_one({"razorpay_order_id": body.razorpay_order_id}, {"$set": {"status": "paid", "order_id": oid}})
     await db.carts.update_one({"user_id": user["id"]}, {"$set": {"items": []}})
+    await push_notification(user["id"], "Order placed", f"Your order #{oid[:8].upper()} is confirmed. Total ₹{final_total}", "order", oid)
+    for sid in seller_ids:
+        await push_notification(sid, "New order", f"You have a new order to fulfill (#{oid[:8].upper()})", "order", oid)
     
     # Deduct coins if used
     if body.coins_used and body.coins_used > 0:
@@ -727,6 +823,9 @@ async def checkout(body: CheckoutIn, user=Depends(require_roles("customer"))):
     }
     await db.orders.insert_one(order)
     await db.carts.update_one({"user_id": user["id"]}, {"$set": {"items": []}})
+    await push_notification(user["id"], "Order placed", f"Your order #{oid[:8].upper()} is confirmed. Total ₹{round(total, 2)}", "order", oid)
+    for sid in seller_ids:
+        await push_notification(sid, "New order", f"You have a new order to fulfill (#{oid[:8].upper()})", "order", oid)
     
     # Award coins for purchase (1 coin per rupee)
     coins_earned = int(total)
@@ -780,6 +879,17 @@ async def update_order_status(oid: str, body: OrderStatusIn, user=Depends(requir
     if body.status == "shipped" and not o.get("tracking_number"):
         update["tracking_number"] = _gen_tracking_number()
     await db.orders.update_one({"id": oid}, {"$set": update})
+    status_msg = {
+        "placed": "Order confirmed",
+        "shipped": "Order shipped",
+        "delivered": "Order delivered",
+        "cancelled": "Order cancelled",
+    }.get(body.status, "Order updated")
+    trk = update.get("tracking_number", o.get("tracking_number"))
+    body_msg = f"#{oid[:8].upper()} — {body.status.title()}"
+    if body.status == "shipped" and trk:
+        body_msg += f" • Tracking: {trk}"
+    await push_notification(o["user_id"], status_msg, body_msg, "order", oid)
     return {"ok": True, "status": body.status, "tracking_number": update.get("tracking_number", o.get("tracking_number"))}
 
 # ---------- Returns & Refunds ----------
@@ -882,6 +992,12 @@ async def decide_return(rid: str, body: KYCDecisionIn, _=Depends(require_roles("
     if not body.approve:
         update["refund_status"] = "not_applicable"
     await db.returns.update_one({"id": rid}, {"$set": update})
+    await push_notification(
+        r["user_id"],
+        "Return approved" if body.approve else "Return rejected",
+        (body.note or ("Your return request has been approved." if body.approve else "Your return request has been rejected.")),
+        "return", rid,
+    )
     return {"ok": True, "status": new_status}
 
 @api.post("/returns/{rid}/pickup")
@@ -894,6 +1010,7 @@ async def mark_pickup(rid: str, _=Depends(require_roles("admin"))):
     tl = r.get("timeline", [])
     tl.append({"status": "picked_up", "at": now_iso()})
     await db.returns.update_one({"id": rid}, {"$set": {"status": "picked_up", "timeline": tl}})
+    await push_notification(r["user_id"], "Pickup complete", f"We picked up your return #{rid[:8].upper()}. Refund is on the way.", "return", rid)
     return {"ok": True, "status": "picked_up"}
 
 @api.post("/returns/{rid}/refund")
@@ -915,6 +1032,11 @@ async def issue_refund(rid: str, body: RefundIn, _=Depends(require_roles("admin"
         "refunded_at": now_iso(),
         "timeline": tl,
     }})
+    await push_notification(
+        r["user_id"], "Refund issued",
+        f"₹{r.get('refund_amount', 0)} has been refunded • Txn {refund_txn}",
+        "refund", rid,
+    )
     return {"ok": True, "status": "refunded", "refund_txn": refund_txn, "refund_amount": r.get("refund_amount")}
 
 # ---------- Invoice (PDF) ----------
@@ -1064,6 +1186,156 @@ async def decide_kyc(sid: str, body: KYCDecisionIn, _=Depends(require_roles("adm
 async def admin_orders(_=Depends(require_roles("admin"))):
     return await db.orders.find({}, {"_id": 0}).sort("created_at", -1).to_list(500)
 
+# ---------- Email verification ----------
+class VerifyEmailIn(BaseModel):
+    token: str
+
+class ResendVerifyIn(BaseModel):
+    email: EmailStr
+
+@api.post("/auth/verify-email")
+async def verify_email(body: VerifyEmailIn):
+    u = await db.users.find_one({"email_verify_token": body.token})
+    if not u:
+        raise HTTPException(status_code=400, detail="Invalid or already-used verification link")
+    if is_iso_expired(u.get("email_verify_expires")):
+        raise HTTPException(status_code=400, detail="Verification link expired. Request a new one.")
+    await db.users.update_one(
+        {"id": u["id"]},
+        {"$set": {"email_verified": True}, "$unset": {"email_verify_token": "", "email_verify_expires": ""}},
+    )
+    await push_notification(u["id"], "Email verified", "Your email has been verified successfully.", "system")
+    return {"ok": True, "email": u["email"]}
+
+@api.post("/auth/verify-email/resend")
+async def resend_verify(body: ResendVerifyIn):
+    u = await db.users.find_one({"email": body.email.lower()})
+    # Always return ok to avoid enumeration
+    if not u or u.get("email_verified"):
+        return {"ok": True}
+    verify_token = gen_url_token()
+    await db.users.update_one(
+        {"id": u["id"]},
+        {"$set": {"email_verify_token": verify_token, "email_verify_expires": iso_after(hours=EMAIL_TOKEN_TTL_HOURS)}},
+    )
+    link = f"{FRONTEND_URL}/verify-email?token={verify_token}" if FRONTEND_URL else f"/verify-email?token={verify_token}"
+    await mock_send_email(u["email"], "Verify your Mewada Mart email", f"Hi {u['name']}, verify your email.", link)
+    return {"ok": True, "mock_link": link}
+
+# ---------- Forgot / Reset password ----------
+class ForgotPasswordIn(BaseModel):
+    email: EmailStr
+
+class ResetPasswordIn(BaseModel):
+    token: str
+    new_password: str = Field(min_length=6)
+
+@api.post("/auth/forgot-password")
+async def forgot_password(body: ForgotPasswordIn):
+    u = await db.users.find_one({"email": body.email.lower()})
+    # Always return ok to avoid enumeration
+    if not u:
+        return {"ok": True}
+    reset_token = gen_url_token()
+    await db.users.update_one(
+        {"id": u["id"]},
+        {"$set": {"password_reset_token": reset_token, "password_reset_expires": iso_after(hours=RESET_TOKEN_TTL_HOURS)}},
+    )
+    link = f"{FRONTEND_URL}/reset-password?token={reset_token}" if FRONTEND_URL else f"/reset-password?token={reset_token}"
+    await mock_send_email(u["email"], "Reset your Mewada Mart password", f"Hi {u['name']}, reset your password within 1 hour.", link)
+    # Return mock_link for dev; remove when real email is wired.
+    return {"ok": True, "mock_link": link}
+
+@api.post("/auth/reset-password")
+async def reset_password(body: ResetPasswordIn):
+    u = await db.users.find_one({"password_reset_token": body.token})
+    if not u:
+        raise HTTPException(status_code=400, detail="Invalid or already-used reset link")
+    if is_iso_expired(u.get("password_reset_expires")):
+        raise HTTPException(status_code=400, detail="Reset link expired. Request a new one.")
+    await db.users.update_one(
+        {"id": u["id"]},
+        {"$set": {
+            "password_hash": hash_password(body.new_password),
+            "failed_login_attempts": 0,
+            "locked_until": None,
+        }, "$unset": {"password_reset_token": "", "password_reset_expires": ""}},
+    )
+    await push_notification(u["id"], "Password changed", "Your password was reset successfully.", "system")
+    return {"ok": True}
+
+@api.post("/auth/logout")
+async def logout(_user=Depends(get_current_user)):
+    # Stateless JWT — client drops the token. Endpoint returns ok for symmetry.
+    return {"ok": True}
+
+# ---------- Addresses ----------
+class AddressIn(BaseModel):
+    label: str = Field(min_length=1, max_length=40)  # Home / Office / Other
+    name: str = Field(min_length=1, max_length=80)
+    phone: str = Field(min_length=10, max_length=15)
+    line1: str = Field(min_length=1, max_length=200)
+    line2: Optional[str] = ""
+    city: str = Field(min_length=1, max_length=80)
+    state: str = Field(min_length=1, max_length=80)
+    pincode: str = Field(min_length=5, max_length=10)
+    is_default: bool = False
+
+@api.get("/addresses")
+async def list_addresses(user=Depends(get_current_user)):
+    docs = await db.addresses.find({"user_id": user["id"]}, {"_id": 0}).sort("created_at", -1).to_list(50)
+    return docs
+
+@api.post("/addresses")
+async def create_address(body: AddressIn, user=Depends(get_current_user)):
+    aid = str(uuid.uuid4())
+    if body.is_default:
+        await db.addresses.update_many({"user_id": user["id"]}, {"$set": {"is_default": False}})
+    doc = {"id": aid, "user_id": user["id"], **body.model_dump(), "created_at": now_iso()}
+    await db.addresses.insert_one(doc)
+    doc.pop("_id", None)
+    return doc
+
+@api.put("/addresses/{aid}")
+async def update_address(aid: str, body: AddressIn, user=Depends(get_current_user)):
+    existing = await db.addresses.find_one({"id": aid, "user_id": user["id"]})
+    if not existing:
+        raise HTTPException(status_code=404, detail="Address not found")
+    if body.is_default:
+        await db.addresses.update_many({"user_id": user["id"]}, {"$set": {"is_default": False}})
+    await db.addresses.update_one({"id": aid}, {"$set": {**body.model_dump(), "updated_at": now_iso()}})
+    doc = await db.addresses.find_one({"id": aid}, {"_id": 0})
+    return doc
+
+@api.delete("/addresses/{aid}")
+async def delete_address(aid: str, user=Depends(get_current_user)):
+    r = await db.addresses.delete_one({"id": aid, "user_id": user["id"]})
+    if r.deleted_count == 0:
+        raise HTTPException(status_code=404, detail="Address not found")
+    return {"ok": True}
+
+# ---------- Notifications ----------
+@api.get("/notifications")
+async def list_notifications(user=Depends(get_current_user), unread_only: bool = False):
+    filt: dict = {"user_id": user["id"]}
+    if unread_only:
+        filt["read"] = False
+    docs = await db.notifications.find(filt, {"_id": 0}).sort("created_at", -1).to_list(200)
+    unread = await db.notifications.count_documents({"user_id": user["id"], "read": False})
+    return {"items": docs, "unread": unread}
+
+@api.post("/notifications/{nid}/read")
+async def mark_notification_read(nid: str, user=Depends(get_current_user)):
+    r = await db.notifications.update_one({"id": nid, "user_id": user["id"]}, {"$set": {"read": True}})
+    if r.matched_count == 0:
+        raise HTTPException(status_code=404, detail="Notification not found")
+    return {"ok": True}
+
+@api.post("/notifications/read-all")
+async def mark_all_notifications_read(user=Depends(get_current_user)):
+    r = await db.notifications.update_many({"user_id": user["id"], "read": False}, {"$set": {"read": True}})
+    return {"ok": True, "updated": r.modified_count}
+
 # ---------- Root ----------
 @api.get("/")
 async def root():
@@ -1131,6 +1403,10 @@ async def seed():
     await db.reviews.create_index("id", unique=True)
     await db.wishlists.create_index("user_id", unique=True)
     await db.coins.create_index("user_id", unique=True)
+    await db.addresses.create_index("id", unique=True)
+    await db.addresses.create_index("user_id")
+    await db.notifications.create_index("id", unique=True)
+    await db.notifications.create_index([("user_id", 1), ("created_at", -1)])
 
     # Seed demo users idempotently
     for key, u in DEMO.items():
@@ -1145,6 +1421,9 @@ async def seed():
             "role": u["role"],
             "created_at": now_iso(),
             "is_active": True,
+            "email_verified": True,  # seeded demo accounts are pre-verified
+            "failed_login_attempts": 0,
+            "locked_until": None,
         }
         if u["role"] == "seller":
             doc.update({
