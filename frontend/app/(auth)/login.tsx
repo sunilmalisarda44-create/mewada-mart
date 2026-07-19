@@ -74,7 +74,7 @@ export default function Login() {
           ))}
 
           <View style={styles.footer}>
-            <Text style={styles.footerText}>Don't have an account?</Text>
+            <Text style={styles.footerText}>Don&apos;t have an account?</Text>
             <Link href="/(auth)/register" asChild><Pressable testID="go-register"><Text style={styles.linkText}> Register</Text></Pressable></Link>
           </View>
           <View style={styles.footer}>

@@ -47,7 +47,7 @@ export default function ForgotPassword() {
             <Ionicons name="chevron-back" size={24} color={COLORS.onSurface} />
           </Pressable>
           <Text style={styles.title}>Forgot password?</Text>
-          <Text style={styles.subtitle}>Enter your email and we'll send you a reset link.</Text>
+          <Text style={styles.subtitle}>Enter your email and we&apos;ll send you a reset link.</Text>
 
           <Text style={styles.label}>Email</Text>
           <TextInput testID="fp-email" style={styles.input} value={email} onChangeText={setEmail}

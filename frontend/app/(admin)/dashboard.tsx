@@ -31,14 +31,12 @@ export default function AdminDashboard() {
 
   const tiles = [
     { label: 'Product Approval', icon: 'checkmark-done-circle', route: '/(admin)/products', testID: 'nav-products' },
-    { label: 'User Management', icon: 'people-circle', route: '/(admin)/users', testID: 'nav-users' },
-    { label: 'Payouts', icon: 'wallet', route: '/(admin)/payouts', testID: 'nav-payouts' },
-    { label: 'Commission', icon: 'cash', route: '/(admin)/commission', testID: 'nav-commission' },
-    { label: 'Categories', icon: 'grid', route: '/(admin)/categories', testID: 'nav-categories' },
-    { label: 'Reports', icon: 'stats-chart', route: '/(admin)/reports', testID: 'nav-reports' },
-    { label: 'Settings', icon: 'settings', route: '/(admin)/settings', testID: 'nav-settings' },
-    { label: 'Notifications', icon: 'notifications', route: '/(admin)/notifications-center', testID: 'nav-notifications' },
-    { label: 'AI Center', icon: 'rocket', route: '/(admin)/ai-center', testID: 'nav-ai' },
+    { label: 'User Management', icon: 'people-circle',           route: '/(admin)/users',    testID: 'nav-users' },
+    { label: 'Payouts',          icon: 'wallet',                  route: '/(admin)/payouts',  testID: 'nav-payouts' },
+    { label: 'Commission',       icon: 'cash',                    route: '/(admin)/commission', testID: 'nav-commission' },
+    { label: 'Coupons',          icon: 'pricetag',                route: '/(admin)/coupons',  testID: 'nav-coupons' },
+    { label: 'Banners',          icon: 'images',                  route: '/(admin)/banners',  testID: 'nav-banners' },
+    { label: 'Wallets',          icon: 'wallet',                  route: '/(admin)/wallets',  testID: 'nav-wallets' },
   ];
 
   return (

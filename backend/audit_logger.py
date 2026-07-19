@@ -13,15 +13,23 @@ class AuditLogger:
     
     async def ensure_indexes(self):
         """Create indexes for audit logs"""
-        await self.audit_collection.create_index("timestamp")
-        await self.audit_collection.create_index("admin_id")
-        await self.audit_collection.create_index("action")
-        await self.audit_collection.create_index("resource_type")
-        # TTL index for auto-deletion after 90 days
-        await self.audit_collection.create_index(
-            "timestamp",
-            expireAfterSeconds=90*24*60*60
-        )
+        try:
+            await self.audit_collection.create_index([("timestamp", 1)], name="timestamp_idx")
+            await self.audit_collection.create_index([("admin_id", 1)], name="admin_id_idx")
+            await self.audit_collection.create_index([("action", 1)], name="action_idx")
+            await self.audit_collection.create_index([("resource_type", 1)], name="resource_type_idx")
+            # TTL index for auto-deletion after 90 days
+            await self.audit_collection.create_index(
+                [("timestamp", 1)],
+                name="timestamp_ttl",
+                expireAfterSeconds=90*24*60*60,
+            )
+        except Exception as exc:
+            # Ignore conflict if TTL or other indexes already exist with different options.
+            from pymongo.errors import OperationFailure
+            if isinstance(exc, OperationFailure) and "IndexOptionsConflict" in str(exc):
+                return
+            raise
     
     async def log_action(
         self,

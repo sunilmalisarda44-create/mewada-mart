@@ -25,7 +25,7 @@ const ICONS: Record<string, string> = {
 };
 
 export default function Notifications() {
-  const { token, user } = useAuth();
+  const { token } = useAuth();
   const router = useRouter();
   const [items, setItems] = useState<Notif[]>([]);
   const [unread, setUnread] = useState(0);
@@ -88,7 +88,7 @@ export default function Notifications() {
           <View style={styles.empty} testID="notif-empty">
             <Ionicons name="notifications-off-outline" size={40} color={COLORS.muted} />
             <Text style={styles.emptyText}>No notifications yet</Text>
-            <Text style={styles.emptySub}>We'll let you know when your orders update.</Text>
+            <Text style={styles.emptySub}>We&apos;ll let you know when your orders update.</Text>
           </View>
         ) : (
           items.map(n => (

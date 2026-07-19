@@ -1,24 +1,16 @@
 import React, { useCallback, useState } from 'react';
-import { View, Text, StyleSheet, ActivityIndicator, ScrollView, Pressable, TextInput } from 'react-native';
+import { View, Text, StyleSheet, ActivityIndicator, ScrollView, Pressable } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useFocusEffect, useRouter } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import { useAuth, apiFetch } from '@/src/auth/AuthContext';
 import { COLORS, SPACING, RADIUS } from '@/src/theme';
 
-const AUDIENCES = ['all', 'sellers', 'selected'] as const;
-
 export default function AdminNotifications() {
   const { token } = useAuth();
   const router = useRouter();
   const [loading, setLoading] = useState(true);
   const [items, setItems] = useState<any[]>([]);
-  const [audience, setAudience] = useState<typeof AUDIENCES[number]>('all');
-  const [title, setTitle] = useState('');
-  const [body, setBody] = useState('');
-  const [userIds, setUserIds] = useState('');
-  const [busy, setBusy] = useState(false);
-  const [status, setStatus] = useState<string | null>(null);
 
   const load = useCallback(async () => {
     setLoading(true);

@@ -26,7 +26,7 @@ export default function Welcome() {
           />
         </View>
 
-        <Text style={styles.title}>India's next-gen{'\n'}marketplace</Text>
+        <Text style={styles.title}>India&apos;s next-gen{'\n'}marketplace</Text>
         <Text style={styles.subtitle}>Shop from thousands of trusted sellers. Fast delivery, secure payments, easy returns.</Text>
 
         <View style={styles.features}>
