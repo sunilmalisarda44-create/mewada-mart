@@ -36,7 +36,7 @@ function NavGate() {
     if (user.role === 'customer' && !inCustomer) router.replace('/(customer)/home');
     else if (user.role === 'seller' && !inSeller) router.replace('/(seller)/dashboard');
     else if (user.role === 'admin' && !inAdmin) router.replace('/(admin)/dashboard');
-  }, [user, loading, segments]);
+  }, [user, loading, segments, router]);
 
   if (loading) {
     return (

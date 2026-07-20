@@ -18,14 +18,33 @@ interface Earnings {
 
 export default function SellerEarnings() {
   const { token } = useAuth();
-  const [d, setD] = useState<Earnings | null>(null);
+  const [d, setD] = useState<Earnings>({
+    total_revenue: 0,
+    this_month: 0,
+    delivered_revenue: 0,
+    pending_payout: 0,
+    orders_count: 0,
+    avg_order_value: 0,
+    revenue_by_day: [],
+  });
   const [loading, setLoading] = useState(true);
   const [err, setErr] = useState<string | null>(null);
 
   const load = useCallback(async () => {
     setLoading(true); setErr(null);
-    try { setD(await apiFetch(token, '/api/seller/earnings')); }
-    catch (e: any) { setErr(e.message); }
+    try {
+      const res = await apiFetch(token, '/api/seller/earnings');
+      setD({
+        total_revenue: res?.total_revenue ?? 0,
+        this_month: res?.this_month ?? 0,
+        delivered_revenue: res?.delivered_revenue ?? 0,
+        pending_payout: res?.pending_payout ?? 0,
+        orders_count: res?.orders_count ?? 0,
+        avg_order_value: res?.avg_order_value ?? 0,
+        revenue_by_day: Array.isArray(res?.revenue_by_day) ? res.revenue_by_day : [],
+      });
+    }
+    catch (e: any) { setErr(e?.message ?? String(e)); }
     finally { setLoading(false); }
   }, [token]);
 
@@ -33,7 +52,7 @@ export default function SellerEarnings() {
 
   if (loading) return <SafeAreaView style={styles.safe}><ActivityIndicator color={COLORS.brand} style={{ marginTop: 40 }} /></SafeAreaView>;
 
-  const maxRev = d ? Math.max(1, ...d.revenue_by_day.map(x => x.revenue)) : 1;
+  const maxRev = d.revenue_by_day.length ? Math.max(1, ...d.revenue_by_day.map(x => x.revenue)) : 1;
   const kpis = [
     { label: 'Total Revenue', value: `₹${d?.total_revenue ?? 0}`, icon: 'cash', color: COLORS.brand },
     { label: 'This Month', value: `₹${d?.this_month ?? 0}`, icon: 'calendar', color: COLORS.info },
@@ -71,20 +90,20 @@ export default function SellerEarnings() {
 
         <Text style={styles.section}>Revenue — Last 30 days</Text>
         <View style={styles.chartCard}>
-          <View style={styles.bars}>
-            {(d?.revenue_by_day || []).map(pt => {
-              const h = pt.revenue > 0 ? Math.max(4, (pt.revenue / maxRev) * 100) : 2;
-              return (
-                <View key={pt.date} style={styles.barWrap}>
-                  <View style={[styles.bar, { height: h, backgroundColor: pt.revenue > 0 ? COLORS.brand : COLORS.border }]} />
-                </View>
-              );
-            })}
-          </View>
-          <View style={styles.chartFoot}>
-            <Text style={styles.footText}>{d?.revenue_by_day?.[0]?.date}</Text>
-            <Text style={styles.footText}>{d?.revenue_by_day?.[d.revenue_by_day.length - 1]?.date}</Text>
-          </View>
+            <View style={styles.bars}>
+              {d.revenue_by_day.map(pt => {
+                const h = pt.revenue > 0 ? Math.max(4, (pt.revenue / maxRev) * 100) : 2;
+                return (
+                  <View key={pt.date} style={styles.barWrap}>
+                    <View style={[styles.bar, { height: h, backgroundColor: pt.revenue > 0 ? COLORS.brand : COLORS.border }]} />
+                  </View>
+                );
+              })}
+            </View>
+            <View style={styles.chartFoot}>
+              <Text style={styles.footText}>{d.revenue_by_day[0]?.date ?? ''}</Text>
+              <Text style={styles.footText}>{d.revenue_by_day.length ? d.revenue_by_day[d.revenue_by_day.length - 1].date : ''}</Text>
+            </View>
         </View>
       </ScrollView>
     </SafeAreaView>

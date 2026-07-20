@@ -103,7 +103,7 @@ export default function Cart() {
               </View>
             </ScrollView>
             <View style={styles.sticky}>
-              <Pressable testID="checkout-btn" style={styles.checkout} onPress={() => router.push('/(customer)/checkout')}>
+              <Pressable testID="checkout-btn" style={styles.checkout} onPress={() => router.push(`/(customer)/checkout?coins_used=${useCoins}`)}>
                 <Text style={styles.checkoutText}>Proceed to Checkout • ₹{getFinalTotal()}</Text>
               </Pressable>
             </View>

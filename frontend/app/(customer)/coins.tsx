@@ -1,5 +1,5 @@
 import React, { useCallback, useState } from 'react';
-import { View, Text, StyleSheet, ScrollView, Pressable, ActivityIndicator } from 'react-native';
+import { View, Text, StyleSheet, ScrollView, ActivityIndicator } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useFocusEffect } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
@@ -8,12 +8,18 @@ import { COLORS, SPACING, RADIUS } from '@/src/theme';
 
 export default function Coins() {
   const { token } = useAuth();
-  const [coins, setCoins] = useState<any>({ balance: 0, transactions: [] });
+  const [walletData, setWalletData] = useState<any>({ coins_balance: 0, wallet_balance: 0, refund_wallet_balance: 0, transactions: [] });
   const [loading, setLoading] = useState(true);
 
   const load = useCallback(async () => {
     setLoading(true);
-    try { setCoins(await apiFetch(token, '/api/coins/balance')); } catch {} finally { setLoading(false); }
+    try {
+      const [summary, txns] = await Promise.all([
+        apiFetch(token, '/api/wallets/summary'),
+        apiFetch(token, '/api/wallets/transactions'),
+      ]);
+      setWalletData({ ...summary, transactions: txns.transactions || [] });
+    } catch {} finally { setLoading(false); }
   }, [token]);
 
   useFocusEffect(useCallback(() => { load(); }, [load]));
@@ -26,11 +32,17 @@ export default function Coins() {
   const getReasonLabel = (reason: string) => {
     const map: any = {
       'welcome_bonus': 'Welcome Bonus',
-      'order': 'Order Placed',
+      'order_payment': 'Order Payment',
       'review': 'Product Review',
       'referral': 'Referral',
-      'admin': 'Admin Award',
+      'admin_adjustment': 'Admin Adjustment',
+      'return_refund': 'Refund Issued',
+      'seller_payout_pending': 'Pending Payout',
+      'seller_payout_released': 'Payout Released',
+      'seller_payout_requested': 'Payout Requested',
+      'order': 'Order Placed',
       'discount': 'Used for Discount',
+      'admin': 'Admin Award',
     };
     return map[reason] || reason;
   };
@@ -51,9 +63,18 @@ export default function Coins() {
               <View style={styles.coinIcon}>
                 <Ionicons name="gift" size={32} color={COLORS.surface} />
               </View>
-              <Text style={styles.balanceLabel}>Your Balance</Text>
-              <Text style={styles.balanceAmount}>{coins.balance || 0}</Text>
+              <Text style={styles.balanceLabel}>Mewada Coins</Text>
+              <Text style={styles.balanceAmount}>{walletData.coins_balance || 0}</Text>
               <Text style={styles.balanceInfo}>1 Coin = ₹1 Discount</Text>
+            </View>
+
+            <View style={styles.infoBox}>
+              <Text style={styles.walletLabel}>Wallet Balance</Text>
+              <Text style={styles.walletValue}>₹{walletData.wallet_balance || 0}</Text>
+            </View>
+            <View style={styles.infoBox}>
+              <Text style={styles.walletLabel}>Refund Wallet</Text>
+              <Text style={styles.walletValue}>₹{walletData.refund_wallet_balance || 0}</Text>
             </View>
 
             {/* Info Card */}
@@ -80,8 +101,8 @@ export default function Coins() {
             {/* Transactions */}
             <View style={styles.section}>
               <Text style={styles.sectionTitle}>Transaction History</Text>
-              {coins.transactions && coins.transactions.length > 0 ? (
-                coins.transactions.slice().reverse().map((txn: any, idx: number) => (
+              {walletData.transactions && walletData.transactions.length > 0 ? (
+                walletData.transactions.slice().reverse().map((txn: any, idx: number) => (
                   <View key={idx} style={styles.txnRow}>
                     <View style={[styles.txnIcon, { backgroundColor: txn.amount > 0 ? COLORS.brandTertiary : COLORS.brandLight }]}>
                       <Ionicons
@@ -160,6 +181,8 @@ const styles = StyleSheet.create({
   balanceLabel: { color: 'rgba(255,255,255,0.9)', fontSize: 14, marginBottom: SPACING.xs },
   balanceAmount: { fontSize: 48, fontWeight: '800', color: COLORS.surface, marginBottom: SPACING.sm },
   balanceInfo: { color: 'rgba(255,255,255,0.8)', fontSize: 12 },
+  walletLabel: { color: COLORS.onSurface, fontSize: 14, fontWeight: '700', marginBottom: SPACING.xs },
+  walletValue: { color: COLORS.surface, fontSize: 20, fontWeight: '800' },
   infoBox: {
     marginHorizontal: SPACING.lg,
     marginBottom: SPACING.md,

@@ -7,7 +7,6 @@ import { COLORS, SPACING } from '@/src/theme';
 
 export default function AdminBI() {
   const { token } = useAuth();
-  const router = useRouter();
   const [loading, setLoading] = useState(true);
   const [data, setData] = useState<any>(null);
 

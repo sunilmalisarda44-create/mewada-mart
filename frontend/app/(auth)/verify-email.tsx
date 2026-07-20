@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useState, useCallback } from 'react';
 import { View, Text, Pressable, StyleSheet, TextInput, ScrollView, ActivityIndicator } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useLocalSearchParams, useRouter } from 'expo-router';
@@ -18,7 +18,7 @@ export default function VerifyEmail() {
   const [resendEmail, setResendEmail] = useState<string>(user?.email || '');
   const [manualToken, setManualToken] = useState<string>('');
 
-  const doVerify = async (t: string) => {
+  const doVerify = useCallback(async (t: string) => {
     if (!t) return;
     setState('verifying'); setErrMsg(null);
     try {
@@ -36,11 +36,11 @@ export default function VerifyEmail() {
       setState('error');
       setErrMsg(e.message);
     }
-  };
+  }, [refreshMe]);
 
   useEffect(() => {
     if (params.token) doVerify(String(params.token));
-  }, [params.token]);
+  }, [params.token, doVerify]);
 
   const resend = async () => {
     setResendMsg(null);

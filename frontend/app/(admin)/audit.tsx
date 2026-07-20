@@ -12,12 +12,37 @@ export default function AdminAudit() {
 
   const load = useCallback(async () => {
     setLoading(true);
-    try { setItems(await apiFetch(token, '/api/admin/audit/logs')); }
-    catch (e: any) { setItems([]); }
+    try {
+      const response = await apiFetch(token, '/api/admin/audit/logs');
+      // API may return arrays under different properties. Find the first
+      // array we recognise and use it; otherwise default to [] so render
+      // never crashes with "items.map is not a function".
+      const extractArray = (resp: any): any[] => {
+        if (!resp) return [];
+        if (Array.isArray(resp)) return resp;
+        if (Array.isArray(resp.logs)) return resp.logs;
+        if (Array.isArray(resp.data)) return resp.data;
+        if (Array.isArray(resp.data?.items)) return resp.data.items;
+        if (Array.isArray(resp.items)) return resp.items;
+        if (Array.isArray(resp.results)) return resp.results;
+        if (Array.isArray(resp.rows)) return resp.rows;
+        return [];
+      };
+
+      setItems(extractArray(response));
+    }
+    catch (error) {
+      console.error('Error loading audit logs:', error);
+      setItems([]);
+    }
     finally { setLoading(false); }
   }, [token]);
 
   useFocusEffect(useCallback(() => { load(); }, [load]));
+
+  // Also trigger load on mount for web direct navigation (ensures API
+  // call runs when useFocusEffect may not fire).
+  React.useEffect(() => { load(); }, [load]);
 
   return (
     <SafeAreaView style={{ flex: 1, backgroundColor: COLORS.surface }}>
@@ -26,12 +51,15 @@ export default function AdminAudit() {
       </View>
       {loading ? <ActivityIndicator color={COLORS.brand} style={{ marginTop: 40 }} /> : (
         <ScrollView contentContainerStyle={{ padding: SPACING.md }}>
-          {items.map(it => (
-            <View key={it.id} style={{ marginBottom: SPACING.sm }}>
-              <Text style={{ fontWeight: '700' }}>{it.action || it.path}</Text>
-              <Text style={{ color: COLORS.muted }}>{it.created_at} • {it.admin_id ?? 'system'}</Text>
-            </View>
-          ))}
+          {(() => {
+            const renderItems = Array.isArray(items) ? items : (items && typeof items === 'object' ? Object.values(items) : []);
+            return renderItems.map(it => (
+              <View key={it.id} style={{ marginBottom: SPACING.sm }}>
+                <Text style={{ fontWeight: '700' }}>{it.action || it.path}</Text>
+                <Text style={{ color: COLORS.muted }}>{it.created_at} • {it.admin_id ?? 'system'}</Text>
+              </View>
+            ));
+          })()}
         </ScrollView>
       )}
     </SafeAreaView>

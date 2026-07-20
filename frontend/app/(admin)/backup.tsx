@@ -16,7 +16,7 @@ export default function AdminBackup() {
     try {
       await apiFetch(token, '/api/admin/backup/export');
       // In-app download handling is not implemented here; backend returns file stream.
-    } catch (e:any) {}
+    } catch {}
     finally { setBusy(false); }
   };
 

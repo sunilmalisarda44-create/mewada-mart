@@ -1,4 +1,4 @@
-from fastapi import FastAPI, APIRouter, Depends, HTTPException, status, Query
+from fastapi import FastAPI, APIRouter, Depends, HTTPException, status, Query, Body
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from fastapi.responses import StreamingResponse
 from dotenv import load_dotenv
@@ -152,16 +152,39 @@ class OTPVerifyIn(BaseModel):
     code: str
     name: Optional[str] = None
 
+class ForgotPasswordIn(BaseModel):
+    email: EmailStr
+
 class RazorpayCreateIn(BaseModel):
     address: str
     phone: str
+    coins_used: float = 0.0
+    wallet_used: float = 0.0
+    refund_wallet_used: float = 0.0
 
 class RazorpayVerifyIn(BaseModel):
     order_id: str
     razorpay_order_id: str
     razorpay_payment_id: str
     razorpay_signature: str
-    coins_used: int = 0
+    coins_used: float = 0.0
+    wallet_used: float = 0.0
+    refund_wallet_used: float = 0.0
+
+class AddressIn(BaseModel):
+    label: str = "Home"
+    name: str
+    phone: str
+    line1: str
+    line2: Optional[str] = None
+    city: str
+    state: str
+    pincode: str
+    is_default: bool = False
+
+class AddressOut(AddressIn):
+    id: str
+    created_at: Optional[str] = None
 
 class UserOut(BaseModel):
     id: str
@@ -172,6 +195,16 @@ class UserOut(BaseModel):
     store_name: Optional[str] = None
     email_verified: bool = False
     phone: Optional[str] = None
+    aadhaar: Optional[str] = None
+    pan: Optional[str] = None
+    bank_name: Optional[str] = None
+    bank_account: Optional[str] = None
+    ifsc: Optional[str] = None
+    coins_balance: float = 0.0
+    wallet_balance: float = 0.0
+    refund_wallet_balance: float = 0.0
+    available_balance: float = 0.0
+    pending_balance: float = 0.0
 
 class TokenOut(BaseModel):
     access_token: str
@@ -191,6 +224,9 @@ class ProductIn(BaseModel):
     image_url: str
     stock: int = 10
 
+class StockUpdateIn(BaseModel):
+    stock: int = Field(ge=0)
+
 class CartItemIn(BaseModel):
     product_id: str
     qty: int = 1
@@ -200,6 +236,9 @@ class CheckoutIn(BaseModel):
     phone: str
     payment_method: str = "mock_card"
     coupon_code: Optional[str] = None
+    coins_used: float = 0.0
+    wallet_used: float = 0.0
+    refund_wallet_used: float = 0.0
 
 class OrderStatusIn(BaseModel):
     status: str
@@ -213,7 +252,6 @@ class WishlistItemIn(BaseModel):
     product_id: str
 
 class ReviewIn(BaseModel):
-    product_id: str
     rating: int = Field(ge=1, le=5)
     comment: str = Field(max_length=500)
 
@@ -241,6 +279,25 @@ class WalletAdjustmentIn(BaseModel):
     user_id: str
     amount: float
     reason: str
+    currency: str = "coins"
+
+class PayoutRequestIn(BaseModel):
+    amount: float
+    note: Optional[str] = None
+
+class PasswordChangeIn(BaseModel):
+    current_password: str
+    new_password: str = Field(min_length=6)
+
+class UserUpdateIn(BaseModel):
+    name: Optional[str] = None
+    store_name: Optional[str] = None
+    phone: Optional[str] = None
+    aadhaar: Optional[str] = None
+    pan: Optional[str] = None
+    bank_name: Optional[str] = None
+    bank_account: Optional[str] = None
+    ifsc: Optional[str] = None
 
 class RefundIn(BaseModel):
     note: Optional[str] = None
@@ -279,7 +336,69 @@ def user_to_out(u: dict) -> UserOut:
         kyc_status=u.get("kyc_status"), store_name=u.get("store_name"),
         email_verified=bool(u.get("email_verified", False)),
         phone=u.get("phone"),
+        aadhaar=u.get("aadhaar"),
+        pan=u.get("pan"),
+        bank_name=u.get("bank_name"),
+        bank_account=u.get("bank_account"),
+        ifsc=u.get("ifsc"),
+        coins_balance=float(u.get("coins_balance", 0.0)),
+        wallet_balance=float(u.get("wallet_balance", 0.0)),
+        refund_wallet_balance=float(u.get("refund_wallet_balance", 0.0)),
+        available_balance=float(u.get("available_balance", 0.0)),
+        pending_balance=float(u.get("pending_balance", 0.0)),
     )
+
+async def get_wallet_summary(user_id: str):
+    user = await get_user_by_id(user_id)
+    if not user:
+        return None
+    return {
+        "coins_balance": float(user.get("coins_balance", 0.0)),
+        "wallet_balance": float(user.get("wallet_balance", 0.0)),
+        "refund_wallet_balance": float(user.get("refund_wallet_balance", 0.0)),
+        "available_balance": float(user.get("available_balance", 0.0)),
+        "pending_balance": float(user.get("pending_balance", 0.0)),
+    }
+
+async def create_wallet_transaction(user_id: str, amount: float, currency: str, txn_type: str, reason: str, related_id: Optional[str] = None, meta: Optional[dict] = None):
+    if currency not in {"coins", "wallet", "refund", "available", "pending"}:
+        raise ValueError("Unsupported currency for wallet transaction")
+    user = await get_user_by_id(user_id)
+    if not user:
+        raise HTTPException(status_code=404, detail="User not found")
+    balance_field = {
+        "coins": "coins_balance",
+        "wallet": "wallet_balance",
+        "refund": "refund_wallet_balance",
+        "available": "available_balance",
+        "pending": "pending_balance",
+    }[currency]
+    current_balance = float(user.get(balance_field, 0.0))
+    new_balance = round(current_balance + float(amount), 2)
+    if new_balance < 0:
+        raise HTTPException(status_code=400, detail="Insufficient balance")
+    await db.users.update_one({"id": user_id}, {"$set": {balance_field: new_balance}})
+    txn = {
+        "id": f"wallet_txn_{uuid.uuid4().hex[:12]}",
+        "user_id": user_id,
+        "currency": currency,
+        "amount": round(float(amount), 2),
+        "type": txn_type,
+        "reason": reason,
+        "balance_after": new_balance,
+        "related_id": related_id,
+        "meta": meta or {},
+        "created_at": now_iso(),
+    }
+    await db.wallet_transactions.insert_one(txn)
+    return txn
+
+async def list_wallet_transactions(user_id: str, currency: Optional[str] = None):
+    query = {"user_id": user_id}
+    if currency:
+        query["currency"] = currency
+    txns = await db.wallet_transactions.find(query, {"_id": 0}).sort("created_at", -1).to_list(length=None)
+    return txns
 
 # ---------- Core backend helpers ----------
 
@@ -307,6 +426,15 @@ async def get_category_by_id(category_id: str):
 async def get_user_by_id(user_id: str):
     user = await db.users.find_one({"id": user_id}, {"_id": 0, "password_hash": 0})
     return user
+
+async def enrich_product(product: dict):
+    if not product:
+        return None
+    product.pop("_id", None)
+    seller = await get_user_by_id(product.get("seller_id"))
+    if seller:
+        product["seller_name"] = seller.get("name")
+    return product
 
 async def get_order_by_id(order_id: str):
     order = await db.orders.find_one({"id": order_id})
@@ -386,8 +514,214 @@ async def calculate_cart(cart):
             "price": product.get("price"),
             "qty": item.get("qty"),
             "subtotal": round(subtotal, 2),
+            "line_total": round(subtotal, 2),
+            "product": {
+                "id": product.get("id"),
+                "title": product.get("title"),
+                "price": product.get("price"),
+                "image_url": product.get("image_url"),
+                "seller_id": product.get("seller_id"),
+            },
         })
     return {"items": items, "total": round(total, 2)}
+
+async def debit_customer_wallets(user: dict, coins_used: float, wallet_used: float, refund_wallet_used: float, related_id: Optional[str] = None):
+    db_user = await get_user_by_id(user["id"])
+    if not db_user:
+        raise HTTPException(status_code=404, detail="User not found")
+
+    coins_used = round(max(0.0, float(coins_used)), 2)
+    wallet_used = round(max(0.0, float(wallet_used)), 2)
+    refund_wallet_used = round(max(0.0, float(refund_wallet_used)), 2)
+
+    if coins_used > float(db_user.get("coins_balance", 0.0)):
+        raise HTTPException(status_code=400, detail="Insufficient coins")
+    if wallet_used > float(db_user.get("wallet_balance", 0.0)):
+        raise HTTPException(status_code=400, detail="Insufficient wallet balance")
+    if refund_wallet_used > float(db_user.get("refund_wallet_balance", 0.0)):
+        raise HTTPException(status_code=400, detail="Insufficient refund wallet balance")
+
+    if coins_used:
+        await create_wallet_transaction(user["id"], -coins_used, "coins", "debit", "order_payment", related_id=related_id or "", meta={"source": "checkout"})
+    if wallet_used:
+        await create_wallet_transaction(user["id"], -wallet_used, "wallet", "debit", "order_payment", related_id=related_id or "", meta={"source": "checkout"})
+    if refund_wallet_used:
+        await create_wallet_transaction(user["id"], -refund_wallet_used, "refund", "debit", "order_payment", related_id=related_id or "", meta={"source": "checkout"})
+
+    return coins_used + wallet_used + refund_wallet_used
+
+async def create_order_from_cart(user: dict, address: str, phone: str, payment_method: str, order_id: Optional[str] = None, coins_used: float = 0.0, wallet_used: float = 0.0, refund_wallet_used: float = 0.0):
+    cart = await get_or_create_cart(user["id"])
+    summary = await calculate_cart(cart)
+    if summary["total"] <= 0 or not summary["items"]:
+        raise HTTPException(status_code=400, detail="Cart is empty")
+
+    order_items = []
+    seller_ids = set()
+    total_amount = 0.0
+    for item in cart.get("items", []):
+        product = await get_product_by_id(item["product_id"])
+        if not product or product.get("approval_status") != "approved":
+            raise HTTPException(status_code=400, detail=f"Product {item['product_id']} unavailable")
+        if item["qty"] > product.get("stock", 0):
+            raise HTTPException(status_code=400, detail="Insufficient stock")
+        subtotal = product["price"] * item["qty"]
+        total_amount += subtotal
+        seller_ids.add(product["seller_id"])
+        order_items.append({
+            "product_id": product["id"],
+            "qty": item["qty"],
+            "price": product["price"],
+            "seller_id": product["seller_id"],
+            "title": product["title"],
+        })
+        await db.products.update_one({"id": product["id"]}, {"$inc": {"stock": -item["qty"]}})
+
+    order_total = round(total_amount, 2)
+    coins_used = round(max(0.0, float(coins_used)), 2)
+    wallet_used = round(max(0.0, float(wallet_used)), 2)
+    refund_wallet_used = round(max(0.0, float(refund_wallet_used)), 2)
+    payment_applied = coins_used + wallet_used + refund_wallet_used
+    if payment_applied > order_total:
+        raise HTTPException(status_code=400, detail="Payment amounts exceed order total")
+
+    remaining_payment = round(order_total - payment_applied, 2)
+    if payment_applied > 0:
+        await debit_customer_wallets(user, coins_used, wallet_used, refund_wallet_used, related_id=order_id or "")
+
+    order_id = order_id or f"order_{uuid.uuid4().hex[:12]}"
+    order_doc = {
+        "id": order_id,
+        "user_id": user["id"],
+        "items": order_items,
+        "seller_ids": list(seller_ids),
+        "total": order_total,
+        "total_amount": order_total,
+        "discount_amount": 0.0,
+        "coupon_code": None,
+        "address": address,
+        "phone": phone,
+        "payment_method": payment_method,
+        "payment_status": "paid",
+        "payment_txn": f"MOCK-{uuid.uuid4().hex[:12].upper()}",
+        "coins_used": coins_used,
+        "wallet_used": wallet_used,
+        "refund_wallet_used": refund_wallet_used,
+        "payment_amount": remaining_payment,
+        "status": "placed",
+        "created_at": now_iso(),
+    }
+    await db.orders.insert_one(order_doc)
+    await db.carts.update_one({"user_id": user["id"]}, {"$set": {"items": []}}, upsert=True)
+    await create_user_notification(user["id"], "Order placed", f"Your order {order_id} has been placed.", "order", ref_id=order_id)
+    return strip_mongo_id(order_doc)
+
+async def get_address_by_id(address_id: str, user_id: str):
+    address = await db.addresses.find_one({"id": address_id, "user_id": user_id}, {"_id": 0})
+    return address
+
+async def list_addresses_for_user(user_id: str):
+    addresses = await db.addresses.find({"user_id": user_id}, {"_id": 0}).sort([("is_default", -1), ("created_at", -1)]).to_list(length=None)
+    return addresses
+
+async def unset_default_addresses(user_id: str):
+    await db.addresses.update_many({"user_id": user_id, "is_default": True}, {"$set": {"is_default": False}})
+
+async def create_address_for_user(user_id: str, data: AddressIn):
+    if data.is_default:
+        await unset_default_addresses(user_id)
+    address = {
+        "id": f"addr_{uuid.uuid4().hex[:12]}",
+        "user_id": user_id,
+        "label": data.label,
+        "name": data.name,
+        "phone": data.phone,
+        "line1": data.line1,
+        "line2": data.line2,
+        "city": data.city,
+        "state": data.state,
+        "pincode": data.pincode,
+        "is_default": data.is_default,
+        "created_at": now_iso(),
+    }
+    await db.addresses.insert_one(address)
+    address.pop("user_id", None)
+    return address
+
+async def update_address_for_user(address_id: str, user_id: str, data: AddressIn):
+    address = await db.addresses.find_one({"id": address_id, "user_id": user_id})
+    if not address:
+        return None
+    if data.is_default:
+        await unset_default_addresses(user_id)
+    updated = {
+        "label": data.label,
+        "name": data.name,
+        "phone": data.phone,
+        "line1": data.line1,
+        "line2": data.line2,
+        "city": data.city,
+        "state": data.state,
+        "pincode": data.pincode,
+        "is_default": data.is_default,
+    }
+    await db.addresses.update_one({"id": address_id, "user_id": user_id}, {"$set": updated})
+    address = await get_address_by_id(address_id, user_id)
+    return address
+
+async def delete_address_for_user(address_id: str, user_id: str):
+    address = await db.addresses.find_one({"id": address_id, "user_id": user_id})
+    if not address:
+        return False
+    result = await db.addresses.delete_one({"id": address_id, "user_id": user_id})
+    if result.deleted_count == 0:
+        return False
+    if address.get("is_default"):
+        next_addr = await db.addresses.find_one({"user_id": user_id}, {"_id": 0})
+        if next_addr:
+            await db.addresses.update_one({"id": next_addr["id"], "user_id": user_id}, {"$set": {"is_default": True}})
+    return True
+
+async def get_user_by_phone(phone: str):
+    user = await db.users.find_one({"phone": phone})
+    if user:
+        user.pop("_id", None)
+    return user
+
+async def create_token_record(token: str, email: str, token_type: str, expiry_hours: int):
+    await db.tokens.update_one(
+        {"token": token, "type": token_type},
+        {"$set": {"token": token, "email": email, "type": token_type, "expires_at": iso_after(hours=expiry_hours), "created_at": now_iso()}},
+        upsert=True,
+    )
+
+async def find_token_record(token: str, token_type: str):
+    rec = await db.tokens.find_one({"token": token, "type": token_type})
+    if not rec or is_iso_expired(rec.get("expires_at")):
+        return None
+    return rec
+
+async def delete_token_record(token: str, token_type: str):
+    await db.tokens.delete_one({"token": token, "type": token_type})
+
+async def ensure_indexes_and_tokens():
+    await db.tokens.create_index("token", unique=True)
+    await db.notifications.create_index([("user_id", 1), ("read", 1), ("created_at", -1)])
+
+async def create_order_timeline(order_id: str, status: str, note: Optional[str] = None):
+    return {"status": status, "at": now_iso(), "note": note or ""}
+
+async def create_user_notification(user_id: str, title: str, body: str, ntype: str = "system", ref_id: Optional[str] = None):
+    await db.notifications.insert_one({
+        "id": str(uuid.uuid4()),
+        "user_id": user_id,
+        "title": title,
+        "body": body,
+        "type": ntype,
+        "ref_id": ref_id,
+        "read": False,
+        "created_at": now_iso(),
+    })
 
 async def ensure_seed_data():
     categories = [
@@ -431,6 +765,11 @@ async def ensure_seed_data():
             "kyc_status": "approved",
             "email_verified": True,
             "is_active": True,
+            "coins_balance": 0.0,
+            "wallet_balance": 0.0,
+            "refund_wallet_balance": 0.0,
+            "available_balance": 0.0,
+            "pending_balance": 0.0,
             "created_at": now_iso(),
         })
 
@@ -444,8 +783,14 @@ async def ensure_seed_data():
             "role": "customer",
             "email_verified": True,
             "is_active": True,
+            "coins_balance": 100.0,
+            "wallet_balance": 0.0,
+            "refund_wallet_balance": 0.0,
+            "available_balance": 0.0,
+            "pending_balance": 0.0,
             "created_at": now_iso(),
         })
+        await create_wallet_transaction("customer_0001", 100.0, "coins", "credit", "welcome_bonus")
 
     seller = await get_user_by_email("seller@mewadamart.com")
     if seller and await db.products.count_documents({}) == 0:
@@ -453,9 +798,9 @@ async def ensure_seed_data():
             {
                 "id": "prod-fashion-1",
                 "seller_id": seller["id"],
-                "title": "Handcrafted Ethnic Kurta",
-                "description": "Comfortable cotton kurta for everyday wear.",
-                "price": 799.0,
+                "title": "Handcrafted Ethnic Dress",
+                "description": "Comfortable cotton dress for everyday wear.",
+                "price": 1499.0,
                 "category_id": "cat-fashion",
                 "image_url": "https://example.com/kurta.jpg",
                 "stock": 20,
@@ -569,6 +914,8 @@ async def create_payouts_for_order(order):
             "status": "pending",
             "created_at": now_iso(),
         })
+        await db.users.update_one({"id": seller_id}, {"$inc": {"pending_balance": payout_amount}})
+        await create_wallet_transaction(seller_id, payout_amount, "pending", "credit", "seller_payout_pending", related_id=order["id"], meta={"commission_rate": commission_rate})
 
 async def ensure_indexes_and_seed():
     await audit_logger.ensure_indexes()
@@ -586,10 +933,20 @@ async def api_root():
 @api.post("/auth/login")
 async def login(data: LoginIn):
     user = await get_user_by_email(data.email)
-    if not user or not verify_password(data.password, user.get("password_hash", "")):
+    if not user:
+        raise HTTPException(status_code=401, detail="Invalid email or password")
+    if user.get("lock_until") and not is_iso_expired(user["lock_until"]):
+        raise HTTPException(status_code=423, detail="Account locked due to multiple failed logins")
+    if not verify_password(data.password, user.get("password_hash", "")):
+        await db.users.update_one({"id": user["id"]}, {"$inc": {"login_attempts": 1}})
+        user = await db.users.find_one({"id": user["id"]})
+        if user.get("login_attempts", 0) >= MAX_LOGIN_ATTEMPTS:
+            await db.users.update_one({"id": user["id"]}, {"$set": {"lock_until": iso_after(minutes=LOCK_MINUTES)}})
+            raise HTTPException(status_code=423, detail="Account locked due to multiple failed logins")
         raise HTTPException(status_code=401, detail="Invalid email or password")
     if not user.get("is_active", True):
         raise HTTPException(status_code=403, detail="Account inactive")
+    await db.users.update_one({"id": user["id"]}, {"$set": {"login_attempts": 0, "lock_until": None}})
     token = create_token(user["id"], user["role"])
     return {"access_token": token, "token_type": "bearer", "user": user_to_out(user)}
 
@@ -607,8 +964,10 @@ async def register(data: RegisterIn):
         if not PAN_RE.match(data.pan):
             raise HTTPException(status_code=400, detail="PAN format invalid")
         kyc_status = "pending"
+        coins_balance = 0.0
     else:
         kyc_status = None
+        coins_balance = 100.0
     user_id = f"user_{uuid.uuid4().hex[:12]}"
     user_doc = {
         "id": user_id,
@@ -622,15 +981,121 @@ async def register(data: RegisterIn):
         "kyc_status": kyc_status,
         "email_verified": False,
         "is_active": True,
+        "coins_balance": coins_balance,
+        "wallet_balance": 0.0,
+        "refund_wallet_balance": 0.0,
+        "available_balance": 0.0,
+        "pending_balance": 0.0,
         "created_at": now_iso(),
     }
     await db.users.insert_one(user_doc)
+    if data.role == 'customer' and coins_balance > 0:
+        await create_wallet_transaction(user_id, coins_balance, 'coins', 'credit', 'welcome_bonus')
     token = create_token(user_id, data.role)
     return {"access_token": token, "token_type": "bearer", "user": user_to_out(user_doc)}
+
+@api.post("/auth/verify-email/resend")
+async def resend_verify_email(data: ForgotPasswordIn):
+    user = await get_user_by_email(data.email)
+    if not user:
+        return {"ok": True}
+    if user.get("email_verified"):
+        return {"ok": True}
+    token = gen_url_token()
+    await create_token_record(token, user["email"], "email_verify", EMAIL_TOKEN_TTL_HOURS)
+    link = f"{FRONTEND_URL}/(auth)/verify-email?token={token}" if FRONTEND_URL else f"/(auth)/verify-email?token={token}"
+    await mock_send_email(user["email"], "Verify your email", "Please verify your email.", link=link)
+    return {"ok": True, "mock_link": link}
+
+@api.post("/auth/verify-email")
+async def verify_email(token: str = Body(..., embed=True)):
+    rec = await find_token_record(token, "email_verify")
+    if not rec:
+        raise HTTPException(status_code=400, detail="Invalid or expired token")
+    await db.users.update_one({"email": normalize_email(rec["email"])}, {"$set": {"email_verified": True}})
+    await delete_token_record(token, "email_verify")
+    return {"ok": True}
+
+@api.post("/auth/forgot-password")
+async def forgot_password(data: ForgotPasswordIn):
+    user = await get_user_by_email(data.email)
+    if not user:
+        return {"ok": True}
+    token = gen_url_token()
+    await create_token_record(token, user["email"], "reset_password", RESET_TOKEN_TTL_HOURS)
+    if FRONTEND_URL:
+        link = f"{FRONTEND_URL}/(auth)/reset-password?token={token}"
+    else:
+        link = f"/reset-password?token={token}"
+    await mock_send_email(user["email"], "Reset your password", "Use the link to reset your password.", link=link)
+    return {"ok": True, "mock_link": link}
+
+@api.post("/auth/reset-password")
+async def reset_password(token: str = Body(...), new_password: str = Body(..., embed=True, min_length=6)):
+    rec = await find_token_record(token, "reset_password")
+    if not rec:
+        raise HTTPException(status_code=400, detail="Invalid or expired token")
+    await db.users.update_one({"email": normalize_email(rec["email"])}, {"$set": {"password_hash": hash_password(new_password)}})
+    await delete_token_record(token, "reset_password")
+    return {"ok": True}
+
+@api.post("/auth/otp/send")
+async def otp_send(data: OTPSendIn):
+    code = "123456"
+    expires_at = iso_after(minutes=10)
+    await db.otps.update_one({"phone": data.phone}, {"$set": {"phone": data.phone, "code": code, "expires_at": expires_at, "created_at": now_iso()}}, upsert=True)
+    await mock_send_email(f"otp+{data.phone}@mewada.io", "Your OTP code", f"Your OTP is {code}")
+    return {"ok": True, "mock_hint": f"Use code {code}"}
+
+@api.post("/auth/otp/verify")
+async def otp_verify(data: OTPVerifyIn):
+    rec = await db.otps.find_one({"phone": data.phone})
+    if not rec or rec.get("code") != data.code or is_iso_expired(rec.get("expires_at")):
+        raise HTTPException(status_code=400, detail="Invalid or expired OTP")
+    user = await get_user_by_phone(data.phone)
+    if not user:
+        email = f"otp_{data.phone}@mewada.io"
+        user_id = f"user_{uuid.uuid4().hex[:12]}"
+        user_doc = {
+            "id": user_id,
+            "email": email,
+            "password_hash": hash_password(data.code),
+            "name": data.name or f"User {data.phone[-4:]}",
+            "role": "customer",
+            "phone": data.phone,
+            "email_verified": True,
+            "is_active": True,
+            "created_at": now_iso(),
+        }
+        await db.users.insert_one(user_doc)
+        user = user_doc
+    token = create_token(user["id"], user["role"])
+    return {"access_token": token, "token_type": "bearer", "user": user_to_out(user)}
 
 @api.get("/auth/me")
 async def me(user=Depends(get_current_user)):
     return user_to_out(user)
+
+@api.post("/auth/logout")
+async def logout(user=Depends(get_current_user)):
+    return {"ok": True}
+
+@api.patch("/auth/me")
+async def update_me(data: UserUpdateIn, user=Depends(get_current_user)):
+    update = {k: v for k, v in data.model_dump().items() if v is not None}
+    if not update:
+        raise HTTPException(status_code=400, detail="No update data provided")
+    if "phone" in update:
+        existing = await db.users.find_one({"phone": update["phone"], "id": {"$ne": user["id"]}})
+        if existing:
+            raise HTTPException(status_code=400, detail="Phone already in use")
+    if "aadhaar" in update and update["aadhaar"] and not AADHAAR_RE.match(update["aadhaar"]):
+        raise HTTPException(status_code=400, detail="Aadhaar must be 12 digits")
+    if "pan" in update and update["pan"] and not PAN_RE.match(update["pan"]):
+        raise HTTPException(status_code=400, detail="PAN format invalid")
+    await db.users.update_one({"id": user["id"]}, {"$set": update})
+    updated = await get_user_by_id(user["id"])
+    return user_to_out(updated)
 
 @api.get("/categories")
 async def list_categories():
@@ -989,43 +1454,119 @@ async def admin_delete_banner(banner_id: str, admin=Depends(require_roles("admin
 
 @api.get("/admin/wallets")
 async def admin_list_wallets(admin=Depends(require_roles("admin"))):
-    wallets = await db.users.find({"role": {"$in": ["customer", "seller"]}}, {"_id": 0, "id": 1, "name": 1, "email": 1, "role": 1, "coins_balance": 1}).to_list(length=None)
+    wallets = await db.users.find({"role": {"$in": ["customer", "seller"]}}, {"_id": 0, "id": 1, "name": 1, "email": 1, "role": 1, "coins_balance": 1, "wallet_balance": 1, "refund_wallet_balance": 1, "available_balance": 1, "pending_balance": 1}).to_list(length=None)
     for wallet in wallets:
         wallet["coins_balance"] = wallet.get("coins_balance", 0)
+        wallet["wallet_balance"] = wallet.get("wallet_balance", 0)
+        wallet["refund_wallet_balance"] = wallet.get("refund_wallet_balance", 0)
+        wallet["available_balance"] = wallet.get("available_balance", 0)
+        wallet["pending_balance"] = wallet.get("pending_balance", 0)
     return wallets
+
+@api.get("/admin/wallets/transactions")
+async def admin_wallet_transactions(user_id: Optional[str] = None, currency: Optional[str] = None, admin=Depends(require_roles("admin"))):
+    query = {}
+    if user_id:
+        query["user_id"] = user_id
+    if currency:
+        query["currency"] = currency
+    txns = await db.wallet_transactions.find(query, {"_id": 0}).sort("created_at", -1).to_list(length=None)
+    return txns
 
 @api.post("/admin/wallets/adjust")
 async def admin_adjust_wallet(data: WalletAdjustmentIn, admin=Depends(require_roles("admin"))):
     user = await db.users.find_one({"id": data.user_id})
     if not user:
         raise HTTPException(status_code=404, detail="User not found")
-    balance = float(user.get("coins_balance", 0)) + float(data.amount)
-    await db.users.update_one({"id": data.user_id}, {"$set": {"coins_balance": balance}})
+    if data.currency not in {"coins", "wallet", "refund"}:
+        raise HTTPException(status_code=400, detail="Invalid currency type")
+    field_map = {"coins": "coins_balance", "wallet": "wallet_balance", "refund": "refund_wallet_balance"}
+    field = field_map[data.currency]
+    balance = float(user.get(field, 0.0)) + float(data.amount)
+    if balance < 0:
+        raise HTTPException(status_code=400, detail="Adjustment would result in negative balance")
+    await db.users.update_one({"id": data.user_id}, {"$set": {field: balance}})
+    await create_wallet_transaction(data.user_id, data.amount, data.currency, "admin_adjustment", data.reason, related_id=None, meta={"admin_id": admin["id"]})
     await db.notifications.insert_one({
         "id": str(uuid.uuid4()),
         "user_id": data.user_id,
         "title": "Wallet update",
-        "body": f"{data.reason}. Balance changed by {data.amount}.",
+        "body": f"{data.reason}. {data.currency.capitalize()} balance changed by {data.amount}.",
         "type": "wallet",
         "created_at": now_iso(),
         "read": False,
     })
-    return {"user_id": data.user_id, "coins_balance": balance}
+    return {"user_id": data.user_id, field: balance}
 
 @api.get("/products")
-async def list_products():
-    # Return only approved products with stock available, sorted by stock desc
-    cursor = db.products.find({"approval_status": "approved", "stock": {"$gt": 0}}, {"_id": 0})
+async def list_products(
+    seller_id: Optional[str] = None,
+    category_id: Optional[str] = None,
+    auth: Optional[HTTPAuthorizationCredentials] = Depends(bearer),
+):
+    query = {}
+    user = None
+    if auth and auth.credentials:
+        payload = decode_token(auth.credentials)
+        if payload:
+            user = await db.users.find_one({"id": payload.get("user_id")}, {"_id": 0})
+    if seller_id:
+        query["seller_id"] = seller_id
+        if not user or user.get("role") != "seller" or user.get("id") != seller_id:
+            query["approval_status"] = "approved"
+    else:
+        query["approval_status"] = "approved"
+    if category_id:
+        query["category_id"] = category_id
+    if not (seller_id and user and user.get("role") == "seller" and user.get("id") == seller_id):
+        query["stock"] = {"$gt": 0}
+    cursor = db.products.find(query, {"_id": 0})
     products = await cursor.sort("stock", -1).to_list(length=None)
-    return products
+    enriched = []
+    for product in products:
+        enriched.append(await enrich_product(product))
+    return enriched
+
+@api.get("/products/search/advanced")
+async def search_products(
+    q: Optional[str] = None,
+    min_price: Optional[float] = None,
+    max_price: Optional[float] = None,
+    sort_by: Optional[str] = None,
+    category_id: Optional[str] = None,
+    seller_id: Optional[str] = None,
+):
+    query = {"approval_status": "approved", "stock": {"$gt": 0}}
+    if q:
+        regex = re.compile(re.escape(q), re.IGNORECASE)
+        query["$or"] = [{"title": regex}, {"description": regex}]
+    if min_price is not None:
+        query["price"] = {**query.get("price", {}), "$gte": min_price}
+    if max_price is not None:
+        query["price"] = {**query.get("price", {}), "$lte": max_price}
+    if category_id:
+        query["category_id"] = category_id
+    if seller_id:
+        query["seller_id"] = seller_id
+    cursor = db.products.find(query, {"_id": 0})
+    products = await cursor.to_list(length=None)
+    enriched = []
+    for product in products:
+        enriched.append(await enrich_product(product))
+    if sort_by == "price_asc":
+        enriched.sort(key=lambda x: x.get("price", 0))
+    elif sort_by == "price_desc":
+        enriched.sort(key=lambda x: x.get("price", 0), reverse=True)
+    elif sort_by == "newest":
+        enriched.sort(key=lambda x: x.get("created_at", ""), reverse=True)
+    return enriched
 
 @api.get("/products/{product_id}")
 async def get_product(product_id: str):
     product = await get_product_by_id(product_id)
     if not product or product.get("approval_status") != "approved":
         raise HTTPException(status_code=404, detail="Product not found")
-    product.pop("_id", None)
-    return product
+    return await enrich_product(product)
 
 @api.get("/cart")
 async def get_cart(user=Depends(get_current_user)):
@@ -1069,6 +1610,50 @@ async def remove_from_cart(item: CartItemIn, user=Depends(get_current_user)):
     await db.carts.update_one({"user_id": user["id"]}, {"$set": {"items": new_items}}, upsert=True)
     return await calculate_cart({"items": new_items})
 
+@api.get("/addresses")
+async def list_addresses(user=Depends(get_current_user)):
+    addresses = await list_addresses_for_user(user["id"])
+    return addresses
+
+@api.post("/addresses")
+async def create_address(data: AddressIn, cred: HTTPAuthorizationCredentials = Depends(bearer)):
+    if not cred or not cred.credentials:
+        raise HTTPException(status_code=401, detail="Missing token")
+    payload = decode_token(cred.credentials)
+    if not payload:
+        raise HTTPException(status_code=401, detail="Invalid or expired token")
+    user = await db.users.find_one({"id": payload.get("user_id")}, {"_id": 0, "password_hash": 0})
+    if not user:
+        raise HTTPException(status_code=401, detail="User not found")
+    # debug logging to help diagnose serialization issues
+    try:
+        with open('/tmp/address_debug.log', 'a') as f:
+            f.write(now_iso() + ' - create_address called\n')
+            f.write(f'user id: {user.get("id")}, data: {data.model_dump()}\n')
+    except Exception:
+        pass
+    # proceed to create address
+    address = await create_address_for_user(user["id"], data)
+    # Ensure only JSON-serializable primitive fields are returned
+    allowed = ["id", "label", "name", "phone", "line1", "line2", "city", "state", "pincode", "is_default", "created_at"]
+    resp = {k: address.get(k) for k in allowed if k in address}
+    return resp
+
+@api.put("/addresses/{address_id}")
+async def update_address(address_id: str, data: AddressIn, user=Depends(get_current_user)):
+    address = await update_address_for_user(address_id, user["id"], data)
+    if not address:
+        raise HTTPException(status_code=404, detail="Address not found")
+    address.pop("_id", None)
+    return address
+
+@api.delete("/addresses/{address_id}")
+async def delete_address(address_id: str, user=Depends(get_current_user)):
+    deleted = await delete_address_for_user(address_id, user["id"])
+    if not deleted:
+        raise HTTPException(status_code=404, detail="Address not found")
+    return {"ok": True}
+
 @api.post("/checkout")
 async def checkout(data: CheckoutIn, user=Depends(get_current_user)):
     cart = await get_or_create_cart(user["id"])
@@ -1084,49 +1669,74 @@ async def checkout(data: CheckoutIn, user=Depends(get_current_user)):
             raise HTTPException(status_code=400, detail="Invalid or expired coupon")
         summary["total"], discount_amount = await apply_coupon(summary["total"], coupon)
 
-    order_items = []
-    seller_ids = set()
-    total_amount = 0.0
-    for item in cart.get("items", []):
-        product = await get_product_by_id(item["product_id"])
-        if not product or product.get("approval_status") != "approved":
-            raise HTTPException(status_code=400, detail=f"Product {item['product_id']} unavailable")
-        if item["qty"] > product.get("stock", 0):
-            raise HTTPException(status_code=400, detail="Insufficient stock")
-        subtotal = product["price"] * item["qty"]
-        total_amount += subtotal
-        seller_ids.add(product["seller_id"])
-        order_items.append({
-            "product_id": product["id"],
-            "qty": item["qty"],
-            "price": product["price"],
-            "seller_id": product["seller_id"],
-            "title": product["title"],
-        })
-        await db.products.update_one({"id": product["id"]}, {"$inc": {"stock": -item["qty"]}})
-    order_total = round(total_amount - discount_amount, 2)
     order_id = f"order_{uuid.uuid4().hex[:12]}"
-    order_doc = {
-        "id": order_id,
-        "user_id": user["id"],
-        "items": order_items,
-        "seller_ids": list(seller_ids),
-        "total_amount": order_total,
-        "discount_amount": discount_amount,
-        "coupon_code": coupon["code"] if coupon else None,
-        "address": data.address,
-        "phone": data.phone,
-        "payment_method": data.payment_method,
-        "payment_status": "paid",
-        "payment_txn": f"MOCK-{uuid.uuid4().hex[:12].upper()}",
-        "status": "placed",
-        "created_at": now_iso(),
-    }
-    await db.orders.insert_one(order_doc)
+    order = await create_order_from_cart(
+        user,
+        data.address,
+        data.phone,
+        data.payment_method,
+        order_id=order_id,
+        coins_used=data.coins_used,
+        wallet_used=data.wallet_used,
+        refund_wallet_used=data.refund_wallet_used,
+    )
     if coupon:
         await adjust_coupon_usage(coupon["code"], -1)
-    await db.carts.update_one({"user_id": user["id"]}, {"$set": {"items": []}}, upsert=True)
-    return strip_mongo_id(order_doc)
+    return order
+
+@api.post("/payments/razorpay/order")
+async def create_razorpay_order(data: RazorpayCreateIn, user=Depends(get_current_user)):
+    if not data.address.strip() or not data.phone.strip():
+        raise HTTPException(status_code=400, detail="Address and phone are required")
+    if not re.fullmatch(r"\d{10,15}", data.phone.strip()):
+        raise HTTPException(status_code=400, detail="Invalid phone number")
+    order_id = f"order_{uuid.uuid4().hex[:12]}"
+    razorpay_order_id = f"rzp_order_{uuid.uuid4().hex[:10]}"
+    await db.razorpay_orders.insert_one({
+        "order_id": order_id,
+        "razorpay_order_id": razorpay_order_id,
+        "user_id": user["id"],
+        "address": data.address,
+        "phone": data.phone,
+        "coins_used": data.coins_used,
+        "wallet_used": data.wallet_used,
+        "refund_wallet_used": data.refund_wallet_used,
+        "created_at": now_iso(),
+        "status": "created",
+    })
+    return {"order_id": order_id, "razorpay_order_id": razorpay_order_id, "mock_mode": True}
+
+@api.post("/payments/razorpay/verify")
+async def verify_razorpay_payment(data: RazorpayVerifyIn, user=Depends(get_current_user)):
+    record = await db.razorpay_orders.find_one({"razorpay_order_id": data.razorpay_order_id, "user_id": user["id"]})
+    if not record:
+        raise HTTPException(status_code=404, detail="Payment order not found")
+    if record.get("status") != "created":
+        raise HTTPException(status_code=400, detail="Payment already verified or invalid")
+    if not data.razorpay_payment_id.startswith("pay_") or not data.razorpay_signature.startswith("mock_sig_"):
+        raise HTTPException(status_code=400, detail="Invalid payment details")
+    await db.razorpay_orders.update_one(
+        {"razorpay_order_id": data.razorpay_order_id, "user_id": user["id"]},
+        {"$set": {"status": "paid", "verified_at": now_iso(), "razorpay_payment_id": data.razorpay_payment_id}},
+    )
+    order_id_to_use = record.get("order_id") or data.order_id
+    existing_order = await get_order_by_id(order_id_to_use)
+    if existing_order:
+        if existing_order.get("user_id") != user["id"]:
+            raise HTTPException(status_code=403, detail="Insufficient privileges")
+        await db.orders.update_one({"id": existing_order["id"]}, {"$set": {"payment_status": "paid"}})
+        return strip_mongo_id({**existing_order, "payment_status": "paid"})
+    order = await create_order_from_cart(
+        user,
+        record["address"],
+        record["phone"],
+        "razorpay",
+        order_id=order_id_to_use,
+        coins_used=record.get("coins_used", 0.0),
+        wallet_used=record.get("wallet_used", 0.0),
+        refund_wallet_used=record.get("refund_wallet_used", 0.0),
+    )
+    return order
 
 @api.get("/orders")
 async def list_orders(user=Depends(get_current_user)):
@@ -1138,6 +1748,179 @@ async def list_orders(user=Depends(get_current_user)):
         query = {}
     orders = await db.orders.find(query, {"_id": 0}).to_list(length=None)
     return orders
+
+@api.get("/orders/{order_id}")
+async def get_order(order_id: str, user=Depends(get_current_user)):
+    order = await get_order_by_id(order_id)
+    if not order:
+        raise HTTPException(status_code=404, detail="Order not found")
+    if user["role"] == "customer" and order["user_id"] != user["id"]:
+        raise HTTPException(status_code=403, detail="Insufficient privileges")
+    if user["role"] == "seller" and user["id"] not in order.get("seller_ids", []):
+        raise HTTPException(status_code=403, detail="Insufficient privileges")
+    if "total" not in order:
+        order["total"] = order.get("total_amount", 0)
+    return order
+
+@api.get("/orders/{order_id}/invoice")
+async def get_order_invoice(order_id: str, user=Depends(get_current_user)):
+    order = await get_order_by_id(order_id)
+    if not order:
+        raise HTTPException(status_code=404, detail="Order not found")
+    if user["role"] == "customer" and order["user_id"] != user["id"]:
+        raise HTTPException(status_code=403, detail="Insufficient privileges")
+    if user["role"] == "seller" and user["id"] not in order.get("seller_ids", []):
+        raise HTTPException(status_code=403, detail="Insufficient privileges")
+
+    buffer = io.BytesIO()
+    doc = SimpleDocTemplate(buffer, pagesize=A4, rightMargin=20, leftMargin=20, topMargin=20, bottomMargin=20)
+    styles = getSampleStyleSheet()
+    title_style = styles["Heading1"]
+    normal = styles["Normal"]
+    story = []
+    story.append(Paragraph(f"Order Invoice - {order['id']}", title_style))
+    story.append(Spacer(1, 12))
+    story.append(Paragraph(f"Order Date: {order.get('created_at', '')}", normal))
+    story.append(Paragraph(f"Status: {order.get('status', '')}", normal))
+    story.append(Paragraph(f"Total: ₹{order.get('total', 0):.2f}", normal))
+    story.append(Paragraph(f"Payment: {order.get('payment_status', '')}", normal))
+    story.append(Spacer(1, 16))
+    story.append(Paragraph("Items", styles["Heading2"]))
+    story.append(Spacer(1, 8))
+    data = [["Product", "Qty", "Unit Price", "Subtotal"]]
+    for item in order.get("items", []):
+        subtotal = float(item.get("price", 0)) * int(item.get("qty", 0))
+        data.append([item.get("title", ""), str(item.get("qty", 0)), f"₹{item.get('price', 0):.2f}", f"₹{subtotal:.2f}"])
+    tbl = Table(data, colWidths=[220, 60, 80, 80])
+    tbl.setStyle(TableStyle([
+        ("BACKGROUND", (0, 0), (-1, 0), colors.grey),
+        ("TEXTCOLOR", (0, 0), (-1, 0), colors.whitesmoke),
+        ("ALIGN", (1, 1), (-1, -1), "CENTER"),
+        ("GRID", (0, 0), (-1, -1), 0.5, colors.black),
+        ("FONTNAME", (0, 0), (-1, 0), "Helvetica-Bold"),
+    ]))
+    story.append(tbl)
+    story.append(Spacer(1, 16))
+    story.append(Paragraph(f"Shipping Address: {order.get('address', '')}", normal))
+    story.append(Paragraph(f"Contact Phone: {order.get('phone', '')}", normal))
+    doc.build(story)
+    buffer.seek(0)
+    return StreamingResponse(buffer, media_type="application/pdf", headers={"Content-Disposition": f"attachment; filename=invoice_{order['id']}.pdf"})
+
+@api.get("/notifications")
+async def get_notifications(unread_only: bool = False, user=Depends(get_current_user)):
+    query = {"user_id": user["id"]}
+    if unread_only:
+        query["read"] = False
+    notifications = await db.notifications.find(query, {"_id": 0}).sort("created_at", -1).to_list(length=None)
+    unread = await db.notifications.count_documents({"user_id": user["id"], "read": False})
+    return {"items": notifications, "unread": unread}
+
+@api.post("/notifications/{notification_id}/read")
+async def mark_notification_read(notification_id: str, user=Depends(get_current_user)):
+    result = await db.notifications.update_one({"id": notification_id, "user_id": user["id"]}, {"$set": {"read": True}})
+    if result.matched_count == 0:
+        raise HTTPException(status_code=404, detail="Notification not found")
+    notification = await db.notifications.find_one({"id": notification_id, "user_id": user["id"]}, {"_id": 0})
+    return notification
+
+@api.post("/notifications/read-all")
+async def mark_all_notifications_read(user=Depends(get_current_user)):
+    await db.notifications.update_many({"user_id": user["id"]}, {"$set": {"read": True}})
+    return {"ok": True}
+
+@api.get("/wishlist")
+async def get_wishlist(user=Depends(get_current_user)):
+    wish = await db.wishlist.find_one({"user_id": user["id"]})
+    items = []
+    for row in (wish or {}).get("items", []):
+        product = await get_product_by_id(row["product_id"])
+        if product and product.get("approval_status") == "approved":
+            seller = await get_user_by_id(product.get("seller_id"))
+            items.append({
+                "product_id": product["id"],
+                "product": {
+                    "id": product["id"],
+                    "title": product["title"],
+                    "price": product["price"],
+                    "image_url": product["image_url"],
+                    "stock": product["stock"],
+                    "seller_name": seller.get("name") if seller else None,
+                },
+            })
+    return {"items": items}
+
+@api.post("/wishlist/add")
+async def add_wishlist(item: WishlistItemIn, user=Depends(get_current_user)):
+    product = await get_product_by_id(item.product_id)
+    if not product or product.get("approval_status") != "approved":
+        raise HTTPException(status_code=404, detail="Product not found")
+    await db.wishlist.update_one({"user_id": user["id"]}, {"$addToSet": {"items": {"product_id": item.product_id}}}, upsert=True)
+    return {"ok": True}
+
+@api.post("/wishlist/remove")
+async def remove_wishlist(item: WishlistItemIn, user=Depends(get_current_user)):
+    await db.wishlist.update_one({"user_id": user["id"]}, {"$pull": {"items": {"product_id": item.product_id}}})
+    return {"ok": True}
+
+@api.get("/coins/balance")
+async def get_coins_balance(user=Depends(get_current_user)):
+    return {"balance": float(user.get("coins_balance", 0.0))}
+
+@api.get("/wallets/summary")
+async def get_wallet_summary_route(user=Depends(get_current_user)):
+    summary = await get_wallet_summary(user["id"])
+    return summary or {"coins_balance": 0.0, "wallet_balance": 0.0, "refund_wallet_balance": 0.0, "available_balance": 0.0, "pending_balance": 0.0}
+
+@api.get("/wallets/transactions")
+async def get_wallet_transactions(currency: Optional[str] = None, user=Depends(get_current_user)):
+    if currency and currency not in {"coins", "wallet", "refund", "available", "pending"}:
+        raise HTTPException(status_code=400, detail="Invalid currency filter")
+    txns = await list_wallet_transactions(user["id"], currency=currency)
+    return {"transactions": txns}
+
+@api.post("/coins/use")
+async def use_coins(data: CoinsTransactionIn, user=Depends(get_current_user)):
+    amount = float(data.amount)
+    if amount <= 0:
+        raise HTTPException(status_code=400, detail="Amount must be greater than zero")
+    current_balance = float(user.get("coins_balance", 0.0))
+    if amount > current_balance:
+        raise HTTPException(status_code=400, detail="Insufficient coins")
+    new_balance = round(current_balance - amount, 2)
+    await db.users.update_one({"id": user["id"]}, {"$set": {"coins_balance": new_balance}})
+    await create_user_notification(user["id"], "Coins used", f"You used {int(amount)} coins for {data.reason}.", "coins")
+    return {"new_balance": new_balance}
+
+@api.get("/products/{product_id}/reviews")
+async def get_product_reviews(product_id: str):
+    reviews = await db.reviews.find({"product_id": product_id}, {"_id": 0}).to_list(length=None)
+    if not reviews:
+        return {"reviews": [], "avg_rating": 0.0, "total_reviews": 0}
+    avg_rating = sum(r.get("rating", 0) for r in reviews) / len(reviews)
+    return {"reviews": reviews, "avg_rating": round(avg_rating, 1), "total_reviews": len(reviews)}
+
+@api.post("/products/{product_id}/reviews")
+async def add_product_review(product_id: str, data: ReviewIn, user=Depends(get_current_user)):
+    if user["role"] != "customer":
+        raise HTTPException(status_code=403, detail="Only customers can post reviews")
+    product = await get_product_by_id(product_id)
+    if not product or product.get("approval_status") != "approved":
+        raise HTTPException(status_code=404, detail="Product not found")
+    review_doc = {
+        "id": f"review_{uuid.uuid4().hex[:12]}",
+        "product_id": product_id,
+        "user_id": user["id"],
+        "user_name": user["name"],
+        "rating": data.rating,
+        "comment": data.comment,
+        "created_at": now_iso(),
+    }
+    await db.reviews.insert_one(review_doc)
+    new_balance = float(user.get("coins_balance", 0)) + 10
+    await db.users.update_one({"id": user["id"]}, {"$set": {"coins_balance": new_balance}})
+    await create_user_notification(user["id"], "Review posted", f"You earned 10 coins for reviewing {product['title']}", "coins", ref_id=product_id)
+    return strip_mongo_id(review_doc)
 
 @api.post("/orders/{order_id}/status")
 async def update_order_status(order_id: str, data: OrderStatusIn, user=Depends(get_current_user)):
@@ -1151,8 +1934,21 @@ async def update_order_status(order_id: str, data: OrderStatusIn, user=Depends(g
         raise HTTPException(status_code=403, detail="Sellers can only update to shipped or delivered")
     if user["role"] == "customer":
         raise HTTPException(status_code=403, detail="Customers cannot update orders")
-    await db.orders.update_one({"id": order_id}, {"$set": {"status": data.status}})
+    update_fields = {"status": data.status}
+    notification_title = None
+    notification_body = None
+    if data.status == "shipped":
+        tracking_number = f"MEW{uuid.uuid4().hex[:8].upper()}"
+        update_fields["tracking_number"] = tracking_number
+        notification_title = "Order shipped"
+        notification_body = f"Your order {order_id} has been shipped. Tracking: {tracking_number}"
+    elif data.status == "delivered":
+        notification_title = "Order delivered"
+        notification_body = f"Your order {order_id} has been delivered."
+    await db.orders.update_one({"id": order_id}, {"$set": update_fields})
     updated = await db.orders.find_one({"id": order_id}, {"_id": 0})
+    if notification_title:
+        await create_user_notification(order["user_id"], notification_title, notification_body, "order", ref_id=order_id)
     if data.status == "delivered":
         await create_payouts_for_order(updated)
     return updated
@@ -1180,9 +1976,17 @@ async def admin_payouts(status: Optional[str] = None, admin=Depends(require_role
 
 @api.post("/admin/payouts/{payout_id}/pay")
 async def admin_mark_payout_paid(payout_id: str, admin=Depends(require_roles("admin"))):
-    result = await db.payouts.update_one({"id": payout_id}, {"$set": {"status": "paid", "paid_at": now_iso()}})
-    if result.matched_count == 0:
+    payout = await db.payouts.find_one({"id": payout_id})
+    if not payout:
         raise HTTPException(status_code=404, detail="Payout not found")
+    if payout.get("status") == "paid":
+        return strip_mongo_id(payout)
+    amount = float(payout.get("amount", 0.0))
+    seller_id = payout.get("seller_id")
+    await db.payouts.update_one({"id": payout_id}, {"$set": {"status": "paid", "paid_at": now_iso()}})
+    await db.users.update_one({"id": seller_id}, {"$inc": {"pending_balance": -amount, "available_balance": amount}})
+    await create_wallet_transaction(seller_id, -amount, "pending", "debit", "seller_payout_released", related_id=payout_id)
+    await create_wallet_transaction(seller_id, amount, "available", "credit", "seller_payout_released", related_id=payout_id)
     payout = await db.payouts.find_one({"id": payout_id}, {"_id": 0})
     return payout
 
@@ -1232,6 +2036,8 @@ async def decide_return(return_id: str, data: KYCDecisionIn, admin=Depends(requi
     status = "approved" if data.approve else "rejected"
     await db.returns.update_one({"id": return_id}, {"$set": {"status": status, "decision_note": data.note or "", "decided_at": now_iso()}})
     updated = await db.returns.find_one({"id": return_id}, {"_id": 0})
+    if status == "approved":
+        await create_user_notification(ret["user_id"], "Return approved", f"Your return {return_id} has been approved.", "returns", ref_id=return_id)
     return updated
 
 @api.post("/returns/{return_id}/pickup")
@@ -1243,6 +2049,7 @@ async def pickup_return(return_id: str, admin=Depends(require_roles("admin"))):
         raise HTTPException(status_code=400, detail="Only approved returns can be marked picked up")
     await db.returns.update_one({"id": return_id}, {"$set": {"status": "picked_up", "picked_up_at": now_iso()}})
     updated = await db.returns.find_one({"id": return_id}, {"_id": 0})
+    await create_user_notification(ret["user_id"], "Pickup complete", f"Your return {return_id} has been picked up.", "returns", ref_id=return_id)
     return updated
 
 @api.post("/returns/{return_id}/refund")
@@ -1252,9 +2059,11 @@ async def refund_return(return_id: str, data: RefundIn, admin=Depends(require_ro
         raise HTTPException(status_code=404, detail="Return request not found")
     if ret.get("status") not in ("approved", "picked_up"):
         raise HTTPException(status_code=400, detail="Only approved or picked up returns can be refunded")
-    refund_txn = f"REFUND-{uuid.uuid4().hex[:12].upper()}"
+    refund_txn = f"REFUND-MOCK-{uuid.uuid4().hex[:12].upper()}"
     await db.returns.update_one({"id": return_id}, {"$set": {"status": "refunded", "refund_txn": refund_txn, "refund_note": data.note or "", "refunded_at": now_iso()}})
+    await create_wallet_transaction(ret["user_id"], float(ret.get("refund_amount", 0.0)), "refund", "credit", "return_refund", related_id=return_id)
     updated = await db.returns.find_one({"id": return_id}, {"_id": 0})
+    await create_user_notification(ret["user_id"], "Refund issued", f"Your return {return_id} has been refunded. Transaction: {refund_txn}", "refund", ref_id=return_id)
     return updated
 
 @api.get("/admin/dashboard")
@@ -1302,6 +2111,140 @@ async def seller_dashboard(user=Depends(get_current_user)):
         raise HTTPException(status_code=403, detail="Only sellers can access this endpoint")
     products_count = await db.products.count_documents({"seller_id": user["id"]})
     return {"kyc_status": user.get("kyc_status"), "products_count": products_count}
+
+@api.get("/seller/earnings")
+async def seller_earnings(user=Depends(get_current_user)):
+    if user["role"] != "seller":
+        raise HTTPException(status_code=403, detail="Only sellers can access earnings")
+    
+    seller_id = user["id"]
+    orders = await db.orders.find({"status": {"$in": ["placed", "shipped", "delivered"]}}, {"_id": 0}).to_list(length=None)
+    
+    # Filter orders that contain items from this seller
+    seller_orders = []
+    seller_revenue_items = []
+    for order in orders:
+        seller_items = [item for item in order.get("items", []) if item.get("seller_id") == seller_id]
+        if seller_items:
+            seller_orders.append(order)
+            seller_revenue_items.extend(seller_items)
+    
+    # Calculate totals
+    total_revenue = sum(float(item.get("line_total", 0)) for item in seller_revenue_items)
+    orders_count = len(seller_orders)
+    avg_order_value = round(total_revenue / orders_count, 2) if orders_count else 0.0
+    
+    # Delivered revenue (only from delivered orders)
+    delivered_revenue = 0.0
+    for order in seller_orders:
+        if order.get("status") == "delivered":
+            for item in order.get("items", []):
+                if item.get("seller_id") == seller_id:
+                    delivered_revenue += float(item.get("line_total", 0))
+    
+    # Pending payout (from pending payouts or unprocessed delivered orders)
+    payouts = await db.payouts.find({"seller_id": seller_id}, {"_id": 0}).to_list(length=None)
+    pending_payout = sum(float(p.get("amount", 0)) for p in payouts if p.get("status") == "pending")
+    
+    # Revenue by day (last 30 days)
+    revenue_by_day_dict = {}
+    for item in seller_revenue_items:
+        try:
+            order = next((o for o in seller_orders if any(i.get("product_id") == item.get("product_id") and i.get("seller_id") == seller_id for i in o.get("items", []))), None)
+            if order:
+                date_key = datetime.fromisoformat(order.get("created_at", now_iso())).date().isoformat()
+            else:
+                date_key = datetime.now(timezone.utc).date().isoformat()
+        except Exception:
+            date_key = datetime.now(timezone.utc).date().isoformat()
+        revenue_by_day_dict[date_key] = revenue_by_day_dict.get(date_key, 0) + float(item.get("line_total", 0))
+    
+    # Build last 30 days array
+    last_30 = []
+    today = datetime.now(timezone.utc).date()
+    for i in range(29, -1, -1):
+        day = today - timedelta(days=i)
+        last_30.append({"date": day.isoformat(), "revenue": round(revenue_by_day_dict.get(day.isoformat(), 0.0), 2)})
+    
+    # This month revenue
+    now = datetime.now(timezone.utc)
+    month_start = now.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+    this_month = 0.0
+    for order in seller_orders:
+        try:
+            order_date = datetime.fromisoformat(order.get("created_at", now_iso()))
+            if order_date >= month_start:
+                for item in order.get("items", []):
+                    if item.get("seller_id") == seller_id:
+                        this_month += float(item.get("line_total", 0))
+        except Exception:
+            pass
+    
+    return {
+        "total_revenue": round(total_revenue, 2),
+        "this_month": round(this_month, 2),
+        "delivered_revenue": round(delivered_revenue, 2),
+        "pending_payout": round(pending_payout, 2),
+        "orders_count": orders_count,
+        "avg_order_value": avg_order_value,
+        "revenue_by_day": last_30,
+    }
+
+@api.get("/seller/payouts")
+async def seller_payouts(user=Depends(get_current_user)):
+    if user["role"] != "seller":
+        raise HTTPException(status_code=403, detail="Only sellers can access payouts")
+    payouts = await db.payouts.find({"seller_id": user["id"]}, {"_id": 0}).sort("created_at", -1).to_list(length=None)
+    return {"payouts": payouts}
+
+@api.post("/seller/payouts/request")
+async def seller_request_payout(data: PayoutRequestIn, user=Depends(get_current_user)):
+    if user["role"] != "seller":
+        raise HTTPException(status_code=403, detail="Only sellers can request payouts")
+    amount = round(float(data.amount), 2)
+    if amount <= 0:
+        raise HTTPException(status_code=400, detail="Amount must be greater than zero")
+    current_balance = float(user.get("available_balance", 0.0))
+    if amount > current_balance:
+        raise HTTPException(status_code=400, detail="Insufficient available balance")
+    payout_id = f"payout_{uuid.uuid4().hex[:12]}"
+    payout = {
+        "id": payout_id,
+        "order_id": None,
+        "seller_id": user["id"],
+        "amount": amount,
+        "commission_rate": 0.0,
+        "status": "pending",
+        "note": data.note,
+        "requested_at": now_iso(),
+        "created_at": now_iso(),
+    }
+    await db.payouts.insert_one(payout)
+    await create_wallet_transaction(user["id"], -amount, "available", "debit", "seller_payout_requested", related_id=payout_id)
+    await create_wallet_transaction(user["id"], amount, "pending", "credit", "seller_payout_requested", related_id=payout_id)
+    await create_user_notification(user["id"], "Payout requested", f"Your payout request for ₹{amount} is pending approval.", "payout", ref_id=payout_id)
+    return payout
+
+@api.get("/seller/transactions")
+async def seller_wallet_transactions(currency: Optional[str] = None, user=Depends(get_current_user)):
+    if user["role"] != "seller":
+        raise HTTPException(status_code=403, detail="Only sellers can access transactions")
+    if currency and currency not in {"coins", "wallet", "refund", "available", "pending"}:
+        raise HTTPException(status_code=400, detail="Invalid currency filter")
+    txns = await list_wallet_transactions(user["id"], currency=currency)
+    return {"transactions": txns}
+
+@api.patch("/seller/products/{product_id}/stock")
+async def seller_update_stock(product_id: str, data: StockUpdateIn, user=Depends(get_current_user)):
+    if user["role"] != "seller":
+        raise HTTPException(status_code=403, detail="Only sellers can update stock")
+    if data.stock < 0:
+        raise HTTPException(status_code=400, detail="Stock cannot be negative")
+    result = await db.products.update_one({"id": product_id, "seller_id": user["id"]}, {"$set": {"stock": data.stock}})
+    if result.matched_count == 0:
+        raise HTTPException(status_code=404, detail="Product not found")
+    product = await db.products.find_one({"id": product_id}, {"_id": 0})
+    return product
 
 @api.post("/seller/products")
 async def seller_create_product(data: ProductIn, user=Depends(get_current_user)):

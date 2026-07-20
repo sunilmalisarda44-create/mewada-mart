@@ -15,7 +15,7 @@ export default function AdminCommissionAdvanced() {
   const load = useCallback(async () => {
     setLoading(true);
     try { setItems(await apiFetch(token, '/api/admin/commission/overrides')); }
-    catch (e: any) { setItems([]); }
+    catch { setItems([]); }
     finally { setLoading(false); }
   }, [token]);
 

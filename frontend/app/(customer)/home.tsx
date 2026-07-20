@@ -24,7 +24,7 @@ export default function Home() {
         apiFetch(token, `/api/products${selCat ? `?category_id=${selCat}` : ''}${q ? `${selCat ? '&' : '?'}q=${encodeURIComponent(q)}` : ''}`),
       ]);
       setCats(c); setProds(p);
-    } catch (e) {} finally { setLoading(false); setRefresh(false); }
+    } catch {} finally { setLoading(false); setRefresh(false); }
   }, [token, selCat, q]);
 
   useEffect(() => { load(); }, [load]);

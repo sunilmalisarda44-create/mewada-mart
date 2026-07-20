@@ -1,7 +1,6 @@
 import React from 'react';
 import { View, Text, StyleSheet, ScrollView, Pressable } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { useRouter } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import { useAuth } from '@/src/auth/AuthContext';
 import { COLORS, SPACING, RADIUS } from '@/src/theme';
@@ -15,7 +14,6 @@ const KYC_META: Record<string, { color: string; icon: string; label: string; des
 
 export default function SellerProfile() {
   const { user, logout } = useAuth();
-  const router = useRouter();
   const kyc = (user?.kyc_status || 'pending') as 'approved' | 'pending' | 'rejected';
   const meta = KYC_META[kyc] || KYC_META.pending;
 

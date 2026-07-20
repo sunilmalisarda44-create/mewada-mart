@@ -13,7 +13,7 @@ export default function AdminSettings() {
   const load = useCallback(async () => {
     setLoading(true);
     try { setCfg(await apiFetch(token, '/api/admin/settings')); }
-    catch (e: any) { setCfg({}); }
+    catch { setCfg({}); }
     finally { setLoading(false); }
   }, [token]);
 

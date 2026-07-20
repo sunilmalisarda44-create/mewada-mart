@@ -142,15 +142,15 @@ export default function Addresses() {
                 </Pressable>
               ))}
             </View>
-            <Input testID="addr-name" ph="Full name" v={form.name} on={t => setForm(f => ({ ...f, name: t }))} />
-            <Input testID="addr-phone" ph="Phone (10 digits)" v={form.phone} on={t => setForm(f => ({ ...f, phone: t }))} kb="phone-pad" />
-            <Input testID="addr-line1" ph="Address line 1" v={form.line1} on={t => setForm(f => ({ ...f, line1: t }))} />
-            <Input testID="addr-line2" ph="Address line 2 (optional)" v={form.line2 || ''} on={t => setForm(f => ({ ...f, line2: t }))} />
+                      <Input testID="addr-name" ph="Full name" v={form.name} on={(t: string) => setForm(f => ({ ...f, name: t }))} />
+            <Input testID="addr-phone" ph="Phone (10 digits)" v={form.phone} on={(t: string) => setForm(f => ({ ...f, phone: t }))} kb="phone-pad" />
+            <Input testID="addr-line1" ph="Address line 1" v={form.line1} on={(t: string) => setForm(f => ({ ...f, line1: t }))} />
+            <Input testID="addr-line2" ph="Address line 2 (optional)" v={form.line2 || ''} on={(t: string) => setForm(f => ({ ...f, line2: t }))} />
             <View style={styles.row2}>
-              <Input testID="addr-city" ph="City" v={form.city} on={t => setForm(f => ({ ...f, city: t }))} style={{ flex: 1 }} />
-              <Input testID="addr-state" ph="State" v={form.state} on={t => setForm(f => ({ ...f, state: t }))} style={{ flex: 1 }} />
+              <Input testID="addr-city" ph="City" v={form.city} on={(t: string) => setForm(f => ({ ...f, city: t }))} style={{ flex: 1 }} />
+              <Input testID="addr-state" ph="State" v={form.state} on={(t: string) => setForm(f => ({ ...f, state: t }))} style={{ flex: 1 }} />
             </View>
-            <Input testID="addr-pincode" ph="Pincode" v={form.pincode} on={t => setForm(f => ({ ...f, pincode: t }))} kb="number-pad" />
+            <Input testID="addr-pincode" ph="Pincode" v={form.pincode} on={(t: string) => setForm(f => ({ ...f, pincode: t }))} kb="number-pad" />
             <Pressable testID="addr-default-toggle" onPress={() => setForm(f => ({ ...f, is_default: !f.is_default }))} style={styles.toggle}>
               <Ionicons name={form.is_default ? 'checkbox' : 'square-outline'} size={22} color={form.is_default ? COLORS.brand : COLORS.muted} />
               <Text style={styles.toggleText}>Set as default</Text>

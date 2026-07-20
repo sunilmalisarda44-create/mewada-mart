@@ -97,6 +97,18 @@ def test_login_invalid(s):
     assert r.status_code == 401
 
 
+def test_otp_login_flow(s):
+    phone = f"999{uuid.uuid4().hex[:7]}"
+    r = s.post(f"{API}/auth/otp/send", json={"phone": phone})
+    assert r.status_code == 200
+    assert "mock_hint" in r.json()
+
+    r = s.post(f"{API}/auth/otp/verify", json={"phone": phone, "code": "123456", "name": "OTP User"})
+    assert r.status_code == 200
+    assert r.json()["user"]["role"] == "customer"
+    assert r.json()["access_token"]
+
+
 def test_me_requires_token(s):
     r = s.get(f"{API}/auth/me")
     assert r.status_code == 401
@@ -109,6 +121,28 @@ def test_me_with_token(s, customer_token):
     assert r.json()["email"] == CUSTOMER["email"]
 
 
+def test_update_profile_customer(s, customer_token):
+    tok, _ = customer_token
+    new_name = f"Updated Cust {uuid.uuid4().hex[:6]}"
+    new_phone = f"999{uuid.uuid4().hex[:7]}"
+    r = s.patch(f"{API}/auth/me", headers=H(tok), json={"name": new_name, "phone": new_phone})
+    assert r.status_code == 200
+    assert r.json()["name"] == new_name
+    assert r.json()["phone"] == new_phone
+
+    r = s.get(f"{API}/auth/me", headers=H(tok))
+    assert r.status_code == 200
+    assert r.json()["name"] == new_name
+    assert r.json()["phone"] == new_phone
+
+
+def test_logout_route(s, customer_token):
+    tok, _ = customer_token
+    r = s.post(f"{API}/auth/logout", headers=H(tok))
+    assert r.status_code == 200
+    assert r.json().get("ok") is True
+
+
 # ---------- Registration & validation ----------
 def test_register_customer(s):
     email = f"TEST_cust_{uuid.uuid4().hex[:8]}@ex.com"
@@ -119,6 +153,34 @@ def test_register_customer(s):
     j = r.json()
     assert j["user"]["role"] == "customer"
     assert j["user"].get("kyc_status") in (None,)
+
+
+def test_forgot_password_flow(s):
+    email = f"TEST_fp_{uuid.uuid4().hex[:8]}@ex.com"
+    password = "Pass@123"
+    r = s.post(f"{API}/auth/register", json={"email": email, "password": password, "name": "FP User", "role": "customer"})
+    assert r.status_code == 200
+
+    r = s.post(f"{API}/auth/forgot-password", json={"email": email})
+    assert r.status_code == 200
+    data = r.json()
+    assert data.get("ok") is True
+    assert data.get("mock_link")
+
+    token = None
+    if data.get("mock_link"):
+        import re
+        m = re.search(r"token=([^&]+)", data["mock_link"])
+        token = m.group(1) if m else None
+    assert token
+
+    r = s.post(f"{API}/auth/reset-password", json={"token": token, "new_password": "NewPass@123"})
+    assert r.status_code == 200
+    assert r.json().get("ok") is True
+
+    r = s.post(f"{API}/auth/login", json={"email": email, "password": "NewPass@123"})
+    assert r.status_code == 200
+    assert r.json()["user"]["email"] == email.lower()
 
 
 def test_register_seller_bad_aadhaar(s):

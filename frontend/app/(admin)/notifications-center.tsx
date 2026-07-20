@@ -15,7 +15,7 @@ export default function AdminNotifications() {
   const load = useCallback(async () => {
     setLoading(true);
     try { setItems(await apiFetch(token, '/api/admin/notifications/history')); }
-    catch (e: any) { setItems([]); }
+    catch { setItems([]); }
     finally { setLoading(false); }
   }, [token]);
 

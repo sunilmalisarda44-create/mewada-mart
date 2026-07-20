@@ -13,7 +13,7 @@ export default function AdminRoles() {
   const load = useCallback(async () => {
     setLoading(true);
     try { setItems(await apiFetch(token, '/api/admin/roles')); }
-    catch (e: any) { setItems([]); }
+    catch { setItems([]); }
     finally { setLoading(false); }
   }, [token]);
 

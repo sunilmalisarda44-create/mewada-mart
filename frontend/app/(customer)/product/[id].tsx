@@ -34,7 +34,7 @@ export default function ProductDetail() {
       await apiFetch(token, '/api/cart/add', { method: 'POST', body: JSON.stringify({ product_id: id, qty: 1 }) });
       setAdded(true);
       setTimeout(() => setAdded(false), 1500);
-    } catch (e) {} finally { setBusy(false); }
+    } catch {} finally { setBusy(false); }
   };
 
   const toggleWishlist = async () => {
