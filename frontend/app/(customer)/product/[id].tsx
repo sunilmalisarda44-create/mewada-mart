@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { View, Text, StyleSheet, ScrollView, Pressable, ActivityIndicator, TextInput, Modal } from 'react-native';
+import { View, Text, StyleSheet, ScrollView, Pressable, ActivityIndicator, TextInput, Modal, Alert } from 'react-native';
 import { Image } from 'expo-image';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useLocalSearchParams, useRouter } from 'expo-router';
@@ -49,7 +49,7 @@ export default function ProductDetail() {
   };
 
   const submitReview = async () => {
-    if (!reviewComment.trim()) { alert('Please add a comment'); return; }
+    if (!reviewComment.trim()) { Alert.alert('Missing comment', 'Please add a comment'); return; }
     setReviewSubmitting(true);
     try {
       await apiFetch(token, `/api/products/${id}/reviews`, {
@@ -62,9 +62,9 @@ export default function ProductDetail() {
       // Reload reviews
       const updated = await apiFetch(token, `/api/products/${id}/reviews`);
       setReviews(updated);
-      alert('Review posted! +10 Coins awarded');
+      Alert.alert('Success', 'Review posted! +10 Coins awarded');
     } catch (e: any) {
-      alert(e.message || 'Failed to post review');
+      Alert.alert('Review failed', e.message || 'Failed to post review');
     } finally { setReviewSubmitting(false); }
   };
 

@@ -37,6 +37,9 @@ export default function AdminDashboard() {
     { label: 'Coupons',          icon: 'pricetag',                route: '/(admin)/coupons',  testID: 'nav-coupons' },
     { label: 'Banners',          icon: 'images',                  route: '/(admin)/banners',  testID: 'nav-banners' },
     { label: 'Wallets',          icon: 'wallet',                  route: '/(admin)/wallets',  testID: 'nav-wallets' },
+    { label: 'Brands',           icon: 'storefront',              route: '/(admin)/brands',   testID: 'nav-brands' },
+    { label: 'Inventory',        icon: 'cube',                    route: '/(admin)/inventory', testID: 'nav-inventory' },
+    { label: 'Tax & GST',        icon: 'calculator',              route: '/(admin)/tax',      testID: 'nav-tax' },
   ];
 
   return (

@@ -13,10 +13,9 @@ export default function ForgotPassword() {
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<string | null>(null);
   const [err, setErr] = useState<string | null>(null);
-  const [mockLink, setMockLink] = useState<string | null>(null);
 
   const submit = async () => {
-    setErr(null); setMsg(null); setMockLink(null); setBusy(true);
+    setErr(null); setMsg(null); setBusy(true);
     try {
       const res = await fetch(`${API}/api/auth/forgot-password`, {
         method: 'POST',
@@ -26,18 +25,12 @@ export default function ForgotPassword() {
       const data = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(data.detail || 'Request failed');
       setMsg('If an account exists for that email, a reset link has been sent.');
-      // In mock/dev mode the backend returns the link so devs can proceed:
-      if (data.mock_link) setMockLink(data.mock_link);
+      // Production: backend will send an email with the reset link.
     } catch (e: any) {
       setErr(e.message);
     } finally { setBusy(false); }
   };
 
-  const openLink = () => {
-    if (!mockLink) return;
-    const m = mockLink.match(/token=([^&]+)/);
-    if (m) router.replace({ pathname: '/(auth)/reset-password', params: { token: m[1] } } as any);
-  };
 
   return (
     <SafeAreaView style={styles.safe}>
@@ -60,12 +53,7 @@ export default function ForgotPassword() {
             <Text style={styles.btnText}>{busy ? 'Sending…' : 'Send reset link'}</Text>
           </Pressable>
 
-          {mockLink && (
-            <Pressable testID="fp-mock-link" style={styles.mockBtn} onPress={openLink}>
-              <Ionicons name="link" size={16} color={COLORS.info} />
-              <Text style={styles.mockText}>Open reset link (dev mode)</Text>
-            </Pressable>
-          )}
+          {/* No dev-mode links are shown in production builds */}
 
           <Pressable testID="fp-back-to-login" style={styles.link} onPress={() => router.replace('/(auth)/login')}>
             <Text style={styles.linkText}>Back to Sign In</Text>
@@ -88,8 +76,7 @@ const styles = StyleSheet.create({
   error: { color: COLORS.error, marginTop: SPACING.md, fontSize: 13 },
   btn: { backgroundColor: COLORS.brand, borderRadius: RADIUS.md, padding: SPACING.lg, alignItems: 'center', marginTop: SPACING.xl },
   btnText: { color: COLORS.surface, fontWeight: '700', fontSize: 16 },
-  mockBtn: { flexDirection: 'row', gap: SPACING.sm, alignSelf: 'center', marginTop: SPACING.md, padding: SPACING.sm, alignItems: 'center' },
-  mockText: { color: COLORS.info, fontSize: 13, fontWeight: '600' },
+  
   link: { alignSelf: 'center', marginTop: SPACING.lg, padding: SPACING.sm },
   linkText: { color: COLORS.brand, fontWeight: '600' },
 });

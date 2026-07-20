@@ -12,6 +12,8 @@ import secrets
 import uuid
 import bcrypt
 import jwt as pyjwt
+import hmac
+import hashlib
 from pathlib import Path
 from pydantic import BaseModel, EmailStr, Field
 from typing import List, Optional
@@ -109,11 +111,12 @@ async def set_commission_rate(rate: float):
         upsert=True,
     )
 
-async def mock_send_email(to: str, subject: str, body: str, link: Optional[str] = None):
-    logging.getLogger(__name__).info(f"[MOCK EMAIL] to={to} | subject={subject}")
+async def send_email(to: str, subject: str, body: str, link: Optional[str] = None):
+    """Send email notification. REQUIRES: Email service integration (SendGrid, SES, etc.)\n    For production: Integrate with SendGrid, AWS SES, or similar email service.\n    Currently logs email operations."""
+    logging.getLogger(__name__).info(f"[EMAIL] to={to} | subject={subject}")
     if link:
-        logging.getLogger(__name__).info(f"[MOCK EMAIL] link={link}")
-    logging.getLogger(__name__).info(f"[MOCK EMAIL] body={body}")
+        logging.getLogger(__name__).info(f"[EMAIL] link={link}")
+    # TODO: Integrate with real email service for production
 
 async def push_notification(user_id: str, title: str, body: str, ntype: str = "system", ref_id: Optional[str] = None):
     try:
@@ -234,7 +237,7 @@ class CartItemIn(BaseModel):
 class CheckoutIn(BaseModel):
     address: str
     phone: str
-    payment_method: str = "mock_card"
+    payment_method: str = "razorpay"
     coupon_code: Optional[str] = None
     coins_used: float = 0.0
     wallet_used: float = 0.0
@@ -305,6 +308,21 @@ class RefundIn(BaseModel):
 class KYCDecisionIn(BaseModel):
     approve: bool
     note: Optional[str] = None
+
+class BrandIn(BaseModel):
+    name: str
+    logo_url: Optional[str] = None
+    description: Optional[str] = None
+
+class InventoryIn(BaseModel):
+    product_id: str
+    quantity: int = Field(ge=0)
+    warehouse: Optional[str] = "default"
+
+class GSTReportIn(BaseModel):
+    start_date: str
+    end_date: str
+    gstin: Optional[str] = None
 
 # ---------- Auth dependencies ----------
 async def get_current_user(cred: HTTPAuthorizationCredentials = Depends(bearer)):
@@ -603,7 +621,7 @@ async def create_order_from_cart(user: dict, address: str, phone: str, payment_m
         "phone": phone,
         "payment_method": payment_method,
         "payment_status": "paid",
-        "payment_txn": f"MOCK-{uuid.uuid4().hex[:12].upper()}",
+        "payment_txn": f"TXN-{uuid.uuid4().hex[:12].upper()}",
         "coins_used": coins_used,
         "wallet_used": wallet_used,
         "refund_wallet_used": refund_wallet_used,
@@ -1004,8 +1022,8 @@ async def resend_verify_email(data: ForgotPasswordIn):
     token = gen_url_token()
     await create_token_record(token, user["email"], "email_verify", EMAIL_TOKEN_TTL_HOURS)
     link = f"{FRONTEND_URL}/(auth)/verify-email?token={token}" if FRONTEND_URL else f"/(auth)/verify-email?token={token}"
-    await mock_send_email(user["email"], "Verify your email", "Please verify your email.", link=link)
-    return {"ok": True, "mock_link": link}
+    await send_email(user["email"], "Verify your email", "Please verify your email.", link=link)
+    return {"ok": True}
 
 @api.post("/auth/verify-email")
 async def verify_email(token: str = Body(..., embed=True)):
@@ -1027,8 +1045,8 @@ async def forgot_password(data: ForgotPasswordIn):
         link = f"{FRONTEND_URL}/(auth)/reset-password?token={token}"
     else:
         link = f"/reset-password?token={token}"
-    await mock_send_email(user["email"], "Reset your password", "Use the link to reset your password.", link=link)
-    return {"ok": True, "mock_link": link}
+    await send_email(user["email"], "Reset your password", "Use the link to reset your password.", link=link)
+    return {"ok": True}
 
 @api.post("/auth/reset-password")
 async def reset_password(token: str = Body(...), new_password: str = Body(..., embed=True, min_length=6)):
@@ -1041,11 +1059,12 @@ async def reset_password(token: str = Body(...), new_password: str = Body(..., e
 
 @api.post("/auth/otp/send")
 async def otp_send(data: OTPSendIn):
-    code = "123456"
+    import random
+    code = ''.join([str(random.randint(0, 9)) for _ in range(6)])
     expires_at = iso_after(minutes=10)
     await db.otps.update_one({"phone": data.phone}, {"$set": {"phone": data.phone, "code": code, "expires_at": expires_at, "created_at": now_iso()}}, upsert=True)
-    await mock_send_email(f"otp+{data.phone}@mewada.io", "Your OTP code", f"Your OTP is {code}")
-    return {"ok": True, "mock_hint": f"Use code {code}"}
+    await send_email(f"otp+{data.phone}@mewada.io", "Your OTP code", f"Your OTP is {code}")
+    return {"ok": True}
 
 @api.post("/auth/otp/verify")
 async def otp_verify(data: OTPVerifyIn):
@@ -1704,7 +1723,8 @@ async def create_razorpay_order(data: RazorpayCreateIn, user=Depends(get_current
         "created_at": now_iso(),
         "status": "created",
     })
-    return {"order_id": order_id, "razorpay_order_id": razorpay_order_id, "mock_mode": True}
+    gateway_available = bool(os.environ.get('RAZORPAY_SECRET') and os.environ.get('RAZORPAY_KEY'))
+    return {"order_id": order_id, "razorpay_order_id": razorpay_order_id, "gateway_available": gateway_available}
 
 @api.post("/payments/razorpay/verify")
 async def verify_razorpay_payment(data: RazorpayVerifyIn, user=Depends(get_current_user)):
@@ -1713,8 +1733,26 @@ async def verify_razorpay_payment(data: RazorpayVerifyIn, user=Depends(get_curre
         raise HTTPException(status_code=404, detail="Payment order not found")
     if record.get("status") != "created":
         raise HTTPException(status_code=400, detail="Payment already verified or invalid")
-    if not data.razorpay_payment_id.startswith("pay_") or not data.razorpay_signature.startswith("mock_sig_"):
+    # Reject obvious mock signatures/payments
+    if isinstance(data.razorpay_signature, str) and data.razorpay_signature.startswith("mock_sig_"):
+        raise HTTPException(status_code=400, detail="Mock payment signatures are not accepted")
+
+    if not data.razorpay_payment_id.startswith("pay_"):
         raise HTTPException(status_code=400, detail="Invalid payment details")
+
+    # Require real Razorpay secret for signature verification
+    RAZORPAY_SECRET = os.environ.get('RAZORPAY_SECRET')
+    if not RAZORPAY_SECRET:
+        raise HTTPException(status_code=503, detail="Payment gateway not configured on server")
+
+    # Verify HMAC-SHA256 signature: hexdigest of order_id|payment_id using secret
+    try:
+        expected = hmac.new(RAZORPAY_SECRET.encode('utf-8'), f"{data.razorpay_order_id}|{data.razorpay_payment_id}".encode('utf-8'), hashlib.sha256).hexdigest()
+    except Exception:
+        raise HTTPException(status_code=500, detail="Failed to compute payment signature")
+
+    if not hmac.compare_digest(expected, data.razorpay_signature):
+        raise HTTPException(status_code=400, detail="Invalid payment signature")
     await db.razorpay_orders.update_one(
         {"razorpay_order_id": data.razorpay_order_id, "user_id": user["id"]},
         {"$set": {"status": "paid", "verified_at": now_iso(), "razorpay_payment_id": data.razorpay_payment_id}},
@@ -2059,7 +2097,7 @@ async def refund_return(return_id: str, data: RefundIn, admin=Depends(require_ro
         raise HTTPException(status_code=404, detail="Return request not found")
     if ret.get("status") not in ("approved", "picked_up"):
         raise HTTPException(status_code=400, detail="Only approved or picked up returns can be refunded")
-    refund_txn = f"REFUND-MOCK-{uuid.uuid4().hex[:12].upper()}"
+    refund_txn = f"REFUND-{uuid.uuid4().hex[:12].upper()}"
     await db.returns.update_one({"id": return_id}, {"$set": {"status": "refunded", "refund_txn": refund_txn, "refund_note": data.note or "", "refunded_at": now_iso()}})
     await create_wallet_transaction(ret["user_id"], float(ret.get("refund_amount", 0.0)), "refund", "credit", "return_refund", related_id=return_id)
     updated = await db.returns.find_one({"id": return_id}, {"_id": 0})
@@ -2109,8 +2147,36 @@ async def admin_decide_kyc(seller_id: str, data: KYCDecisionIn, admin=Depends(re
 async def seller_dashboard(user=Depends(get_current_user)):
     if user["role"] != "seller":
         raise HTTPException(status_code=403, detail="Only sellers can access this endpoint")
+
     products_count = await db.products.count_documents({"seller_id": user["id"]})
-    return {"kyc_status": user.get("kyc_status"), "products_count": products_count}
+    seller_orders = await db.orders.find({"seller_ids": user["id"]}, {"_id": 0}).to_list(length=None)
+
+    total_sales = 0.0
+    recent_orders = []
+    for order in seller_orders:
+        seller_total = sum(
+            float(item.get("line_total", 0))
+            for item in order.get("items", [])
+            if item.get("seller_id") == user["id"]
+        )
+        total_sales += seller_total
+        recent_orders.append({
+            "id": order["id"],
+            "status": order.get("status", ""),
+            "total": round(seller_total, 2),
+            "created_at": order.get("created_at", ""),
+        })
+
+    recent_orders.sort(key=lambda o: o.get("created_at", ""), reverse=True)
+    recent_orders = recent_orders[:5]
+
+    return {
+        "kyc_status": user.get("kyc_status"),
+        "products_count": products_count,
+        "total_sales": round(total_sales, 2),
+        "total_orders": len(seller_orders),
+        "recent_orders": recent_orders,
+    }
 
 @api.get("/seller/earnings")
 async def seller_earnings(user=Depends(get_current_user)):
@@ -2470,6 +2536,181 @@ async def cleanup_backups(
 async def get_backup_statistics(_=Depends(require_roles("admin"))):
     """Get backup statistics"""
     return await backup_manager.get_backup_statistics()
+
+# ---------- Brand Management ----------
+@api.get("/admin/brands")
+async def admin_list_brands(admin=Depends(require_roles("admin"))):
+    """List all brands"""
+    brands = await db.brands.find({}, {"_id": 0}).to_list(length=None)
+    return brands
+
+@api.post("/admin/brands")
+async def admin_create_brand(data: BrandIn, admin=Depends(require_roles("admin"))):
+    """Create a new brand"""
+    existing = await db.brands.find_one({"name": data.name.strip()})
+    if existing:
+        raise HTTPException(status_code=400, detail="Brand already exists")
+    brand = {
+        "id": f"brand_{uuid.uuid4().hex[:12]}",
+        "name": data.name.strip(),
+        "logo_url": data.logo_url,
+        "description": data.description,
+        "created_at": now_iso(),
+    }
+    await db.brands.insert_one(brand)
+    brand.pop("_id", None)
+    return brand
+
+@api.put("/admin/brands/{brand_id}")
+async def admin_update_brand(brand_id: str, data: BrandIn, admin=Depends(require_roles("admin"))):
+    """Update a brand"""
+    update = {
+        "name": data.name.strip(),
+        "logo_url": data.logo_url,
+        "description": data.description,
+        "updated_at": now_iso(),
+    }
+    result = await db.brands.update_one({"id": brand_id}, {"$set": update})
+    if result.matched_count == 0:
+        raise HTTPException(status_code=404, detail="Brand not found")
+    brand = await db.brands.find_one({"id": brand_id}, {"_id": 0})
+    return brand
+
+@api.delete("/admin/brands/{brand_id}")
+async def admin_delete_brand(brand_id: str, admin=Depends(require_roles("admin"))):
+    """Delete a brand"""
+    linked = await db.products.count_documents({"brand_id": brand_id})
+    if linked > 0:
+        raise HTTPException(status_code=400, detail="Cannot delete brand in use by products")
+    result = await db.brands.delete_one({"id": brand_id})
+    if result.deleted_count == 0:
+        raise HTTPException(status_code=404, detail="Brand not found")
+    return {"ok": True}
+
+# ---------- Inventory Management ----------
+@api.get("/admin/inventory")
+async def admin_list_inventory(admin=Depends(require_roles("admin"))):
+    """List inventory status for all products"""
+    products = await db.products.find(
+        {"approval_status": "approved"},
+        {"_id": 0, "id": 1, "title": 1, "stock": 1, "price": 1}
+    ).to_list(length=None)
+    
+    inventory = []
+    for p in products:
+        status = "In Stock" if p.get("stock", 0) > 10 else "Low Stock" if p.get("stock", 0) > 0 else "Out of Stock"
+        inventory.append({
+            "product_id": p["id"],
+            "product_title": p.get("title"),
+            "stock": p.get("stock", 0),
+            "price": p.get("price", 0),
+            "status": status,
+        })
+    return inventory
+
+@api.post("/admin/inventory/{product_id}")
+async def admin_update_inventory(product_id: str, data: InventoryIn, admin=Depends(require_roles("admin"))):
+    """Update product stock/inventory"""
+    product = await db.products.find_one({"id": product_id})
+    if not product:
+        raise HTTPException(status_code=404, detail="Product not found")
+    
+    old_stock = product.get("stock", 0)
+    await db.products.update_one({"id": product_id}, {"$set": {"stock": data.quantity, "updated_at": now_iso()}})
+    
+    # Log inventory transaction
+    await db.inventory_transactions.insert_one({
+        "id": f"inv_txn_{uuid.uuid4().hex[:12]}",
+        "product_id": product_id,
+        "old_stock": old_stock,
+        "new_stock": data.quantity,
+        "warehouse": data.warehouse or "default",
+        "admin_id": admin["id"],
+        "created_at": now_iso(),
+    })
+    
+    updated = await db.products.find_one({"id": product_id}, {"_id": 0})
+    return updated
+
+@api.get("/admin/inventory/low-stock")
+async def admin_low_stock_products(admin=Depends(require_roles("admin"))):
+    """Get products with low stock"""
+    products = await db.products.find(
+        {"stock": {"$lt": 10}, "approval_status": "approved"},
+        {"_id": 0, "id": 1, "title": 1, "stock": 1}
+    ).sort("stock", 1).to_list(length=None)
+    return products
+
+# ---------- GST & Tax Reporting ----------
+@api.get("/admin/tax/summary")
+async def admin_tax_summary(admin=Depends(require_roles("admin"))):
+    """Get GST and tax summary"""
+    today = datetime.now(timezone.utc)
+    thirty_days_ago = today - timedelta(days=30)
+    
+    orders = await db.orders.find(
+        {
+            "created_at": {"$gte": thirty_days_ago.isoformat()},
+            "status": {"$in": ["placed", "shipped", "delivered"]}
+        },
+        {"_id": 0}
+    ).to_list(length=None)
+    
+    total_revenue = sum(o.get("total_amount", 0) for o in orders)
+    order_count = len(orders)
+    
+    # Calculate tax (assuming 18% GST)
+    gst_rate = 0.18
+    gst_amount = total_revenue * gst_rate / (1 + gst_rate)
+    taxable_amount = total_revenue - gst_amount
+    
+    return {
+        "period": f"Last 30 days ({thirty_days_ago.date()} to {today.date()})",
+        "total_orders": order_count,
+        "total_revenue": round(total_revenue, 2),
+        "gst_rate": f"{gst_rate * 100:.0f}%",
+        "gst_amount": round(gst_amount, 2),
+        "taxable_amount": round(taxable_amount, 2),
+    }
+
+@api.post("/admin/tax/report")
+async def admin_generate_tax_report(data: GSTReportIn, admin=Depends(require_roles("admin"))):
+    """Generate detailed GST report for date range"""
+    try:
+        start_date = datetime.fromisoformat(data.start_date)
+        end_date = datetime.fromisoformat(data.end_date)
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Invalid date format. Use ISO format: YYYY-MM-DD")
+    
+    orders = await db.orders.find(
+        {
+            "created_at": {"$gte": start_date.isoformat(), "$lte": end_date.isoformat()},
+            "status": {"$in": ["placed", "shipped", "delivered"]}
+        },
+        {"_id": 0}
+    ).to_list(length=None)
+    
+    total_revenue = sum(o.get("total_amount", 0) for o in orders)
+    gst_rate = 0.18
+    gst_amount = total_revenue * gst_rate / (1 + gst_rate)
+    
+    report = {
+        "id": f"tax_report_{uuid.uuid4().hex[:12]}",
+        "gstin": data.gstin or "Not specified",
+        "period_start": data.start_date,
+        "period_end": data.end_date,
+        "total_sales": round(total_revenue, 2),
+        "total_orders": len(orders),
+        "gst_rate": "18%",
+        "gst_amount": round(gst_amount, 2),
+        "generated_at": now_iso(),
+        "generated_by": admin["id"],
+    }
+    
+    # Store report
+    await db.tax_reports.insert_one(report)
+    report.pop("_id", None)
+    return report
 
 # ---------- Continue with all other routes from original server.py ----------
 

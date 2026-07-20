@@ -1,5 +1,5 @@
 import React from 'react';
-import { View, Text, StyleSheet, ScrollView, Pressable } from 'react-native';
+import { View, Text, StyleSheet, ScrollView, Pressable, Linking } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import { useAuth } from '@/src/auth/AuthContext';
@@ -16,6 +16,16 @@ export default function SellerProfile() {
   const { user, logout } = useAuth();
   const kyc = (user?.kyc_status || 'pending') as 'approved' | 'pending' | 'rejected';
   const meta = KYC_META[kyc] || KYC_META.pending;
+  const supportEmail = 'support@mewadamart.com';
+
+  const contactSupport = async () => {
+    const url = `mailto:${supportEmail}`;
+    try {
+      await Linking.openURL(url);
+    } catch {
+      // ignore failures silently
+    }
+  };
 
   return (
     <SafeAreaView style={styles.safe} edges={['top']} testID="seller-profile-screen">
@@ -46,7 +56,7 @@ export default function SellerProfile() {
             <Row label="PAN" value={(user as any)?.pan || '—'} />
           </View>
           {kyc === 'rejected' && (
-            <Pressable testID="kyc-support-btn" style={styles.supportBtn} onPress={() => {}}>
+            <Pressable testID="kyc-support-btn" style={styles.supportBtn} onPress={contactSupport}>
               <Ionicons name="mail" size={16} color={COLORS.brand} />
               <Text style={styles.supportText}>Contact support</Text>
             </Pressable>

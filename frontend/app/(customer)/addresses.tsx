@@ -1,5 +1,5 @@
 import React, { useEffect, useState, useCallback } from 'react';
-import { View, Text, Pressable, StyleSheet, TextInput, ScrollView, ActivityIndicator, Alert, Platform } from 'react-native';
+import { View, Text, Pressable, StyleSheet, TextInput, ScrollView, ActivityIndicator, Alert } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useRouter } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
@@ -73,14 +73,10 @@ export default function Addresses() {
       try { await apiFetch(token, `/api/addresses/${a.id}`, { method: 'DELETE' }); await load(); }
       catch (e: any) { setErr(e.message); }
     };
-    if (Platform.OS === 'web') {
-      if (typeof window !== 'undefined' && window.confirm(`Delete "${a.label}" address?`)) doDelete();
-    } else {
-      Alert.alert('Delete address?', `Remove "${a.label}"?`, [
-        { text: 'Cancel', style: 'cancel' },
-        { text: 'Delete', style: 'destructive', onPress: doDelete },
-      ]);
-    }
+    Alert.alert('Delete address?', `Remove "${a.label}"?`, [
+      { text: 'Cancel', style: 'cancel' },
+      { text: 'Delete', style: 'destructive', onPress: doDelete },
+    ]);
   };
 
   return (

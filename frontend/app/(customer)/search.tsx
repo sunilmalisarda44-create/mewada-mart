@@ -1,5 +1,5 @@
 import React, { useCallback, useState } from 'react';
-import { View, Text, StyleSheet, ScrollView, Pressable, TextInput } from 'react-native';
+import { View, Text, StyleSheet, ScrollView, Pressable, TextInput, Alert } from 'react-native';
 import { Image } from 'expo-image';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useRouter } from 'expo-router';
@@ -39,7 +39,7 @@ export default function Search() {
 
   const handleSearch = () => {
     if (!q.trim() && !minPrice && !maxPrice) {
-      alert('Enter search term or price filter');
+      Alert.alert('Invalid search', 'Enter search term or price filter');
       return;
     }
     search();

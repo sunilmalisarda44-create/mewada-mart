@@ -1,5 +1,5 @@
 import React, { useCallback, useState } from 'react';
-import { View, Text, StyleSheet, ScrollView, Pressable, ActivityIndicator } from 'react-native';
+import { View, Text, StyleSheet, ScrollView, Pressable, ActivityIndicator, Alert } from 'react-native';
 import { Image } from 'expo-image';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useRouter, useFocusEffect } from 'expo-router';
@@ -28,7 +28,7 @@ export default function Wishlist() {
   const addToCart = async (pid: string) => {
     await apiFetch(token, '/api/cart/add', { method: 'POST', body: JSON.stringify({ product_id: pid, qty: 1 }) });
     await remove(pid);
-    alert('Added to cart!');
+    Alert.alert('Added to cart', 'Item moved from wishlist to cart.');
   };
 
   return (

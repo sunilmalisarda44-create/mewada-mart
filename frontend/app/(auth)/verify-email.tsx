@@ -51,13 +51,8 @@ export default function VerifyEmail() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ email: resendEmail.trim().toLowerCase() }),
       });
-      const data = await res.json().catch(() => ({}));
-      if (data.mock_link) {
-        const m = String(data.mock_link).match(/token=([^&]+)/);
-        setResendMsg(m ? `Dev link: ${data.mock_link}` : 'Verification link sent.');
-      } else {
+        await res.json().catch(() => ({}));
         setResendMsg('If an account exists, a verification email has been sent.');
-      }
     } catch (e: any) { setResendMsg(e.message); }
   };
 

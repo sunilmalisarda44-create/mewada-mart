@@ -22,8 +22,8 @@ export default function LoginOtp() {
   const send = async () => {
     setErr(null); setBusy(true);
     try {
-      const res = await apiFetch(null, '/api/auth/otp/send', { method: 'POST', body: JSON.stringify({ phone }) });
-      setHint(res.mock_hint || 'OTP sent'); setStep('otp');
+      await apiFetch(null, '/api/auth/otp/send', { method: 'POST', body: JSON.stringify({ phone }) });
+      setHint('OTP sent'); setStep('otp');
     } catch (e: any) { setErr(e.message); } finally { setBusy(false); }
   };
 

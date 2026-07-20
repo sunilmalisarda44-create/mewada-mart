@@ -45,7 +45,7 @@ export default function Checkout() {
   const [refundUsed, setRefundUsed] = useState(0);
   const [cartTotal, setCartTotal] = useState(0);
 
-  // Payment (mock)
+  // Payment
   const [card, setCard] = useState('4242 4242 4242 4242');
   const [expiry, setExpiry] = useState('12/28');
   const [cvv, setCvv] = useState('123');
@@ -133,18 +133,14 @@ export default function Checkout() {
           refund_wallet_used: refundUsed,
         }),
       });
-      const razorpay_payment_id = `pay_MOCK${Math.random().toString(36).slice(2, 14)}`;
-      const razorpay_signature = `mock_sig_${Math.random().toString(36).slice(2, 20)}`;
-      const order = await apiFetch(token, '/api/payments/razorpay/verify', {
-        method: 'POST',
-        body: JSON.stringify({
-          order_id: rz.razorpay_order_id,
-          razorpay_order_id: rz.razorpay_order_id,
-          razorpay_payment_id,
-          razorpay_signature,
-        }),
-      });
-      router.replace(`/(customer)/order/${order.id}`);
+      // Do not fabricate payment IDs or signatures. The server indicates whether a real
+      // payment gateway is available; if not, surface a clear error so admins can configure it.
+      if (!rz || rz.gateway_available === false) {
+        throw new Error('Payment gateway not configured on server. Please contact support or configure Razorpay.');
+      }
+      // If gateway is available, client-side payment integration (Razorpay Checkout)
+      // must be implemented to collect `razorpay_payment_id` and `razorpay_signature`.
+      throw new Error('Payment gateway available but client-side checkout integration is not implemented.');
     } catch (e: any) { setErr(e.message); }
     finally { setBusy(false); }
   };
@@ -279,7 +275,7 @@ export default function Checkout() {
             <Text style={styles.smallInfo}>Balance: ₹{refundBalance}</Text>
           </View>
 
-          <Text style={styles.section}>Payment (Mock)</Text>
+          <Text style={styles.section}>Payment Method</Text>
           <View style={styles.card}>
             <View style={styles.cardHead}><Ionicons name="card" size={22} color={COLORS.brand} /><Text style={styles.cardHeadText}>Razorpay (Test Mode)</Text></View>
             <TextInput testID="co-card" value={card} onChangeText={setCard} style={styles.input} placeholder="Card number" placeholderTextColor={COLORS.muted} />
@@ -287,7 +283,7 @@ export default function Checkout() {
               <TextInput testID="co-expiry" value={expiry} onChangeText={setExpiry} style={[styles.input, { flex: 1 }]} placeholder="MM/YY" placeholderTextColor={COLORS.muted} />
               <TextInput testID="co-cvv" value={cvv} onChangeText={setCvv} style={[styles.input, { flex: 1 }]} placeholder="CVV" secureTextEntry placeholderTextColor={COLORS.muted} />
             </View>
-            <Text style={styles.note}>* Razorpay test mode — no real charges. In production, swap `mock_sig_` verification for HMAC-SHA256 on server.</Text>
+            <Text style={styles.note}>* Payment processed via configured gateway; client-side checkout integration required.</Text>
           </View>
           <View style={styles.summaryBox}>
             <View style={styles.summaryRow}><Text style={styles.summaryLabel}>Order Total</Text><Text style={styles.summaryValue}>₹{cartTotal}</Text></View>

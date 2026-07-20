@@ -22,12 +22,23 @@ export default function AddProduct() {
   useEffect(() => { apiFetch(token, '/api/categories').then(setCats).catch(() => {}); }, [token]);
 
   const submit = async () => {
+    const titleValue = title.trim();
+    const descValue = desc.trim();
+    const priceValue = parseFloat(price);
+    const stockValue = parseInt(stock, 10);
+
+    if (!titleValue) { setErr('Please enter a product title'); return; }
+    if (!descValue) { setErr('Please enter a product description'); return; }
+    if (!img.trim()) { setErr('Please provide an image URL'); return; }
     if (!selCat) { setErr('Please pick a category'); return; }
+    if (Number.isNaN(priceValue) || priceValue <= 0) { setErr('Please enter a valid price'); return; }
+    if (Number.isNaN(stockValue) || stockValue < 0) { setErr('Please enter a valid stock amount'); return; }
+
     setErr(null); setBusy(true);
     try {
       await apiFetch(token, '/api/seller/products', {
         method: 'POST',
-        body: JSON.stringify({ title, description: desc, price: parseFloat(price), category_id: selCat, image_url: img, stock: parseInt(stock, 10) || 10 }),
+        body: JSON.stringify({ title: titleValue, description: descValue, price: priceValue, category_id: selCat, image_url: img.trim(), stock: stockValue }),
       });
       router.replace('/(seller)/products');
     } catch (e: any) { setErr(e.message); }

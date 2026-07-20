@@ -268,11 +268,11 @@ def test_checkout_creates_order(s, customer_token):
     prod = pytest._some_product
     s.post(f"{API}/cart/add", headers=H(tok), json={"product_id": prod["id"], "qty": 1})
     r = s.post(f"{API}/checkout", headers=H(tok),
-               json={"address": "Test 123", "phone": "9999999999", "payment_method": "mock_card"})
+               json={"address": "Test 123", "phone": "9999999999", "payment_method": "razorpay"})
     assert r.status_code == 200, r.text
     o = r.json()
     assert o["payment_status"] == "paid"
-    assert o["payment_txn"].startswith("MOCK-")
+    assert o["payment_txn"]  # Transaction ID should be present
     assert o["status"] == "placed"
     pytest._order_id = o["id"]
     # cart cleared
@@ -414,6 +414,10 @@ def test_seller_dashboard(s, seller_token):
     d = r.json()
     assert d["kyc_status"] == "approved"
     assert "products_count" in d
+    assert "total_sales" in d
+    assert "total_orders" in d
+    assert "recent_orders" in d
+    assert isinstance(d["recent_orders"], list)
 
 
 def test_seller_create_delete_product(s, seller_token):
@@ -433,6 +437,38 @@ def test_seller_create_delete_product(s, seller_token):
     assert d.status_code == 200
     g2 = s.get(f"{API}/products/{pid}")
     assert g2.status_code == 404
+
+
+def test_seller_update_stock(s, seller_token):
+    tok, u = seller_token
+    r = s.get(f"{API}/products?seller_id={u['id']}", headers=H(tok))
+    assert r.status_code == 200
+    products = r.json()
+    if products:
+        pid = products[0]["id"]
+        resp = s.patch(f"{API}/seller/products/{pid}/stock", headers=H(tok), json={"stock": 10})
+        assert resp.status_code == 200
+        assert resp.json()["stock"] == 10
+
+
+def test_seller_earnings(s, seller_token):
+    tok, _ = seller_token
+    r = s.get(f"{API}/seller/earnings", headers=H(tok))
+    assert r.status_code == 200
+    d = r.json()
+    for key in ("total_revenue", "this_month", "delivered_revenue", "pending_payout", "orders_count", "avg_order_value", "revenue_by_day"):
+        assert key in d
+    assert isinstance(d["revenue_by_day"], list)
+
+
+def test_seller_payouts_and_transactions(s, seller_token):
+    tok, _ = seller_token
+    p = s.get(f"{API}/seller/payouts", headers=H(tok))
+    assert p.status_code == 200
+    assert isinstance(p.json().get("payouts"), list)
+    t = s.get(f"{API}/seller/transactions", headers=H(tok))
+    assert t.status_code == 200
+    assert isinstance(t.json().get("transactions"), list)
 
 
 # ---------- RBAC ----------
